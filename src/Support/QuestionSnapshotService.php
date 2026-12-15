@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Bolbol\AnalyticsAssistant\Support;
 
-use Bolbol\AnalyticsAssistant\Enums\AnalyticsPeriod;
 use Bolbol\AnalyticsAssistant\Normalizers\ArabicTextNormalizer;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -32,13 +31,13 @@ final class QuestionSnapshotService
     public function ask(
         string $question,
         string $tableName,
-        AnalyticsPeriod $requestedPeriod = AnalyticsPeriod::TODAY,
+        string $requestedPeriod = 'today',
         array $scopes = [],
         array $filters = [],
         array $extraPayload = [],
         bool $forceRefresh = false,
     ): array {
-        $normalized = $this->normalizer->normalize($question);
+        $normalized = $this->normalizer->normalize($question)->normalized;
         $metricKey = MetricKeyBuilder::build($tableName, array_merge($scopes, $filters));
 
         $canonicalSignature = json_encode([
@@ -148,8 +147,8 @@ final class QuestionSnapshotService
     private function formatResponse(array $record, AnalyticsPeriod $requestedPeriod, bool $fromCache): array
     {
         $selectedValue = match ($requestedPeriod) {
-            AnalyticsPeriod::TODAY => (float) ($record['count_today'] ?? 0),
-            AnalyticsPeriod::LAST_7_DAYS => (float) ($record['count_7_days'] ?? 0),
+            'today' => (float) ($record['count_today'] ?? 0),
+            'last_7_days' => (float) ($record['count_7_days'] ?? 0),
             default => (float) ($record['count_30_days'] ?? 0),
         };
 
@@ -157,7 +156,7 @@ final class QuestionSnapshotService
             'question_hash' => $record['question_hash'] ?? null,
             'table_name' => $record['table_name'] ?? null,
             'metric_key' => $record['metric_key'] ?? null,
-            'period' => $requestedPeriod->value,
+            'period' => $requestedPeriod,
             'value' => $selectedValue,
             'counts' => [
                 'today' => (float) ($record['count_today'] ?? 0),

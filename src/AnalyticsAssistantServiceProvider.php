@@ -14,7 +14,9 @@ use Bolbol\AnalyticsAssistant\Support\MetricKeyBuilder;
 use Bolbol\AnalyticsAssistant\Support\ModelScopeRelationInspector;
 use Bolbol\AnalyticsAssistant\Support\QuestionSnapshotService;
 use Illuminate\Console\Scheduling\Schedule;
+use Bolbol\AnalyticsAssistant\Livewire\AnalyticsHookWidget;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
 
 final class AnalyticsAssistantServiceProvider extends ServiceProvider
 {
@@ -32,6 +34,12 @@ final class AnalyticsAssistantServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->loadViewsFrom(__DIR__ . '/../resources/views', 'analytics-assistant');
+
+        if (class_exists(Livewire::class)) {
+            Livewire::component('analytics-assistant.hook', AnalyticsHookWidget::class);
+        }
+
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__ . '/../config/analytics-assistant.php' => config_path('analytics-assistant.php'),
