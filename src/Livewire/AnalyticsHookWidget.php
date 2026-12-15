@@ -159,12 +159,24 @@ final class AnalyticsHookWidget extends Component
         $detectedScopes = $this->detectScopesFromQuestion($question, $normalizer, $tableConfig);
         $detectedPeriod = $this->detectPeriodFromQuestion($question, $normalizer);
 
-        $result = $snapshotService->ask(
-            question: $question,
-            tableName: $targetTable,
-            requestedPeriod: $detectedPeriod ?? 'today',
-            scopes: $detectedScopes,
-        );
+        try {
+            $result = $snapshotService->ask(
+                question: $question,
+                tableName: $targetTable,
+                requestedPeriod: $detectedPeriod ?? 'today',
+                scopes: $detectedScopes,
+            );
+        } catch (\Throwable $e) {
+            $isArabicErr = str_starts_with(strtolower((string) app()->getLocale()), 'ar');
+            $this->messages[] = [
+                'role' => 'assistant',
+                'type' => 'notice',
+                'text' => $isArabicErr
+                    ? 'تعذر جلب الإحصائية حالياً: ' . $e->getMessage()
+                    : 'Could not fetch count right now: ' . $e->getMessage(),
+            ];
+            return;
+        }
 
         $cToday = (float) ($result['counts']['today'] ?? 0);
         $c7 = (float) ($result['counts']['7_days'] ?? 0);
@@ -431,6 +443,8 @@ final class AnalyticsHookWidget extends Component
             return [];
         }
 
+        $modelClass = (string) ($tableCfg['model'] ?? '');
+
         $normQ = $normalizer->normalize($question)->normalized;
         $lowerQ = mb_strtolower($question, 'UTF-8');
         $matched = [];
@@ -449,7 +463,10 @@ final class AnalyticsHookWidget extends Component
                 }
                 $normKw = $normalizer->normalize($kwStr)->normalized;
                 if (($normKw !== '' && str_contains($normQ, $normKw)) || str_contains($lowerQ, mb_strtolower($kwStr, 'UTF-8'))) {
-                    $matched[] = (string) $scopeName;
+                    $scopeMethod = 'scope' . ucfirst((string) $scopeName);
+                    if ($modelClass === '' || !class_exists($modelClass) || method_exists($modelClass, $scopeMethod)) {
+                        $matched[] = (string) $scopeName;
+                    }
                     break;
                 }
             }

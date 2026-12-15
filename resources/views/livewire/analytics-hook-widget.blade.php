@@ -30,7 +30,7 @@
     ];
 @endphp
 
-<div dir="{{ $dir }}" wire:key="analytics-hook-{{ $locale }}-{{ auth()->id() ?? session()->getId() }}" class="fixed bottom-5 {{ $isArabic ? 'left-5' : 'right-5' }} z-50 fi-font">
+<div dir="{{ $dir }}" wire:key="analytics-hook-{{ $locale }}" class="fixed bottom-5 {{ $isArabic ? 'left-5' : 'right-5' }} z-50 fi-font">
     @if ($isOpen)
         <div class="mb-3 w-80 sm:w-96 max-h-[75vh] fi-section rounded-xl bg-white dark:bg-gray-900 shadow-2xl ring-1 ring-gray-950/10 dark:ring-white/10 overflow-hidden flex flex-col">
             {{-- Filament-style Top Header --}}
@@ -102,7 +102,7 @@
                     @foreach ($suggestedQuestions as $sugg)
                         <button
                             type="button"
-                            wire:click="askSuggestion(@js($sugg))"
+                            x-on:click="$wire.askSuggestion({{ json_encode($sugg, JSON_UNESCAPED_UNICODE) }})"
                             class="text-[11px] font-medium px-2.5 py-1 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 ring-1 ring-amber-500/30 transition cursor-pointer"
                         >
                             {{ $sugg }}
@@ -112,7 +112,7 @@
             @endif
 
             {{-- Filament-style Input + Button --}}
-            <form wire:submit="askQuestion" class="p-2.5 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex items-center gap-2">
+            <form wire:submit.prevent="askQuestion" class="p-2.5 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex items-center gap-2">
                 <x-filament::input.wrapper class="flex-1">
                     <x-filament::input
                         type="text"
