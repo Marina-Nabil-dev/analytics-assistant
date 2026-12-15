@@ -30,13 +30,17 @@ final class AnalyticsHookWidget extends Component
     /** @var array<int, string> */
     public array $availableTables = [];
 
+    /** @var array<int, string> */
+    public array $suggestedQuestions = [];
+
     public function mount(?string $defaultTable = null): void
     {
         $tables = $this->resolveAvailableTables();
         $this->availableTables = $tables;
         $this->tableName = $defaultTable ?: ($tables[0] ?? '');
 
-        $this->loadRecentSnapshots();
+        $this->messages = [];
+        $this->refreshSuggestedQuestions();
     }
 
     public function toggleDrawer(): void
@@ -133,6 +137,7 @@ final class AnalyticsHookWidget extends Component
         $this->tableName = $targetTable;
         $this->executeQuestionForTable($trimmed, $targetTable, $tablesConfig[$targetTable], $snapshotService, $normalizer);
         $this->question = '';
+        $this->refreshSuggestedQuestions();
     }
 
     /**
@@ -152,30 +157,115 @@ final class AnalyticsHookWidget extends Component
         }
 
         $detectedScopes = $this->detectScopesFromQuestion($question, $normalizer, $tableConfig);
+        $detectedPeriod = $this->detectPeriodFromQuestion($question, $normalizer);
 
         $result = $snapshotService->ask(
             question: $question,
             tableName: $targetTable,
-            requestedPeriod: $this->period,
+            requestedPeriod: $detectedPeriod ?? 'today',
             scopes: $detectedScopes,
         );
 
         $cToday = (float) ($result['counts']['today'] ?? 0);
         $c7 = (float) ($result['counts']['7_days'] ?? 0);
         $c30 = (float) ($result['counts']['30_days'] ?? 0);
-        $selectedVal = (float) ($result['value'] ?? $cToday);
+
+        $isArabic = str_starts_with(strtolower((string) app()->getLocale()), 'ar');
+        $fmt = static fn (float $n): string => floor($n) == $n ? number_format((int) $n) : number_format($n, 2);
+
+        $entitySingularAr = $this->entityLabel($targetTable, $tableConfig, true, false);
+        $entityPluralAr = $this->entityLabel($targetTable, $tableConfig, true, true);
+        $entitySingularEn = $this->entityLabel($targetTable, $tableConfig, false, false);
+        $entityPluralEn = $this->entityLabel($targetTable, $tableConfig, false, true);
+
+        if ($detectedPeriod === 'today') {
+            $valStr = $fmt($cToday);
+            $text = $isArabic ? "اليوم: {$valStr}" : "Today: {$valStr}";
+        } elseif ($detectedPeriod === 'last_7_days') {
+            $valStr = $fmt($c7);
+            $text = $isArabic ? "آخر 7 أيام: {$valStr}" : "Last 7 days: {$valStr}";
+        } elseif ($detectedPeriod === 'last_30_days') {
+            $valStr = $fmt($c30);
+            $text = $isArabic ? "آخر 30 يوم: {$valStr}" : "Last 30 days: {$valStr}";
+        } else {
+            // General question without explicit period -> show total/count cleanly (e.g., "24 إعلان" or "24 ads")
+            $val = max($c30, $c7, $cToday);
+            $valStr = $fmt($val);
+            $isSingle = ((float) $val === 1.0);
+            $text = $isArabic
+                ? ($isSingle ? "{$valStr} {$entitySingularAr}" : "{$valStr} {$entityPluralAr}")
+                : ($isSingle ? "{$valStr} {$entitySingularEn}" : "{$valStr} {$entityPluralEn}");
+        }
 
         $this->messages[] = [
             'role' => 'assistant',
-            'type' => 'stats',
-            'period' => $this->period,
-            'value' => $selectedVal,
-            'counts' => [
-                'today' => $cToday,
-                '7_days' => $c7,
-                '30_days' => $c30,
-            ],
+            'type' => 'reply',
+            'text' => $text,
         ];
+    }
+
+    private function detectPeriodFromQuestion(string $question, ArabicTextNormalizer $normalizer): ?string
+    {
+        $norm = $normalizer->normalize($question)->normalized;
+        $lower = mb_strtolower($question, 'UTF-8');
+
+        if (
+            str_contains($norm, 'اليوم') ||
+            str_contains($norm, 'النهارده') ||
+            str_contains($norm, 'انهارده') ||
+            str_contains($lower, 'today')
+        ) {
+            return 'today';
+        }
+
+        if (
+            str_contains($norm, '7 ايام') ||
+            str_contains($norm, '7 يوم') ||
+            str_contains($norm, 'اسبوع') ||
+            str_contains($lower, '7 days') ||
+            str_contains($lower, '7d') ||
+            str_contains($lower, 'week')
+        ) {
+            return 'last_7_days';
+        }
+
+        if (
+            str_contains($norm, '30 يوم') ||
+            str_contains($norm, '30 ايام') ||
+            str_contains($norm, 'شهر') ||
+            str_contains($lower, '30 days') ||
+            str_contains($lower, '30d') ||
+            str_contains($lower, 'month')
+        ) {
+            return 'last_30_days';
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $cfg
+     */
+    private function entityLabel(string $tableName, array $cfg, bool $isArabic, bool $plural): string
+    {
+        if (!empty($cfg['label'])) {
+            return (string) $cfg['label'];
+        }
+
+        $lower = strtolower($tableName);
+        if (str_contains($lower, 'product') && (str_contains($lower, 'ad') || str_contains($lower, 'promo'))) {
+            return $isArabic
+                ? ($plural ? 'إعلانات منتجات' : 'إعلان منتج')
+                : ($plural ? 'product ads' : 'product ad');
+        }
+        if ($lower === 'ads' || str_ends_with($lower, '_ads') || str_starts_with($lower, 'ads_')) {
+            return $isArabic
+                ? ($plural ? 'إعلان' : 'إعلان')
+                : ($plural ? 'ads' : 'ad');
+        }
+
+        $clean = str_replace(['_', '-'], ' ', $tableName);
+        return $clean;
     }
 
     /**
@@ -368,30 +458,51 @@ final class AnalyticsHookWidget extends Component
         return array_values(array_unique($matched));
     }
 
-    private function loadRecentSnapshots(): void
-    {
-        $rows = DB::table('analytics_question_snapshots')
-            ->orderByDesc('updated_at')
-            ->limit(2)
-            ->get();
+    public function askSuggestion(
+        string $suggestion,
+        QuestionSnapshotService $snapshotService,
+        ArabicTextNormalizer $normalizer,
+        ModelScopeRelationInspector $inspector,
+    ): void {
+        $this->question = $suggestion;
+        $this->askQuestion($snapshotService, $normalizer, $inspector);
+        $this->refreshSuggestedQuestions();
+    }
 
-        foreach ($rows->reverse() as $row) {
-            $this->messages[] = [
-                'role' => 'user',
-                'text' => (string) $row->normalized_question,
-            ];
-            $this->messages[] = [
-                'role' => 'assistant',
-                'type' => 'stats',
-                'period' => 'today',
-                'value' => (float) $row->count_today,
-                'counts' => [
-                    'today' => (float) $row->count_today,
-                    '7_days' => (float) $row->count_7_days,
-                    '30_days' => (float) $row->count_30_days,
-                ],
-            ];
+    private function refreshSuggestedQuestions(): void
+    {
+        $isArabic = str_starts_with(strtolower((string) app()->getLocale()), 'ar');
+        $tables = $this->availableTables !== [] ? $this->availableTables : $this->resolveAvailableTables();
+
+        if ($tables === []) {
+            $this->suggestedQuestions = $isArabic
+                ? ['كم إعلان اليوم؟', 'إحصائيات آخر 7 أيام', 'إجمالي آخر 30 يوم']
+                : ['How many ads today?', 'Stats for last 7 days', 'Total in last 30 days'];
+            return;
         }
+
+        $suggestions = [];
+        foreach (array_slice($tables, 0, 2) as $tbl) {
+            $lower = strtolower((string) $tbl);
+            if ($isArabic) {
+                if (str_contains($lower, 'product') && (str_contains($lower, 'ad') || str_contains($lower, 'promo'))) {
+                    $suggestions[] = 'كم إعلان منتجات اليوم؟';
+                    $suggestions[] = 'إعلانات المنتجات آخر 7 أيام';
+                } elseif ($lower === 'ads' || str_ends_with($lower, '_ads') || str_starts_with($lower, 'ads_')) {
+                    $suggestions[] = 'كم إعلان اليوم؟';
+                    $suggestions[] = 'إحصائيات الإعلانات آخر 30 يوم';
+                } else {
+                    $clean = str_replace(['_', '-'], ' ', (string) $tbl);
+                    $suggestions[] = "كم عدد {$clean} اليوم؟";
+                }
+            } else {
+                $clean = str_replace(['_', '-'], ' ', (string) $tbl);
+                $suggestions[] = "How many {$clean} today?";
+                $suggestions[] = "{$clean} last 7 days";
+            }
+        }
+
+        $this->suggestedQuestions = array_values(array_unique(array_slice($suggestions, 0, 4)));
     }
 
     public function render(): View
