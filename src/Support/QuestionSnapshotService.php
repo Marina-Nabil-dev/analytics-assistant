@@ -144,7 +144,7 @@ final class QuestionSnapshotService
      * @param array<string, mixed> $record
      * @return array<string, mixed>
      */
-    private function formatResponse(array $record, AnalyticsPeriod $requestedPeriod, bool $fromCache): array
+    private function formatResponse(array $record, string $requestedPeriod, bool $fromCache): array
     {
         $selectedValue = match ($requestedPeriod) {
             'today' => (float) ($record['count_today'] ?? 0),

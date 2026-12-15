@@ -59,7 +59,7 @@ final class AnalyticsHookWidget extends Component
         if ($targetTable === '' || !isset($tablesConfig[$targetTable])) {
             $this->messages[] = [
                 'role' => 'assistant',
-                'text' => 'No models or tables found. Run `php artisan analytics-assistant:generate-keywords` first.',
+                'text' => str_starts_with(strtolower((string) app()->getLocale()), 'ar') ? 'لم يتم العثور على جداول أو موديلات. شغّل أمر generate-keywords أولاً.' : 'No models or tables found. Run `php artisan analytics-assistant:generate-keywords` first.',
                 'meta' => null,
             ];
             return;
@@ -94,9 +94,14 @@ final class AnalyticsHookWidget extends Component
         $c7 = $result['counts']['7_days'] ?? 0;
         $c30 = $result['counts']['30_days'] ?? 0;
 
+        $isArabic = str_starts_with(strtolower((string) app()->getLocale()), 'ar');
+        $resultText = $isArabic
+            ? "النتيجة ({$this->period}): {$val} — (اليوم: {$cToday} | 7 أيام: {$c7} | 30 يوم: {$c30})"
+            : "Result ({$this->period}): {$val} — (Today: {$cToday} | 7d: {$c7} | 30d: {$c30})";
+
         $this->messages[] = [
             'role' => 'assistant',
-            'text' => "Result ({$this->period}): {$val} — (Today: {$cToday} | 7d: {$c7} | 30d: {$c30})",
+            'text' => $resultText,
             'meta' => [
                 'metric_key' => $result['metric_key'] ?? null,
                 'from_cache' => $result['from_cache'] ?? false,
