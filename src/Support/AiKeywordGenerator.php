@@ -36,7 +36,7 @@ final class AiKeywordGenerator
                         'messages' => [
                             [
                                 'role' => 'system',
-                                'content' => 'You are a Laravel analytics configuration assistant. Return strictly valid JSON mapping tables, scopes, relations, and columns to Arabic and English search keywords.',
+                                'content' => 'You are a Laravel analytics configuration assistant. Return strictly valid JSON mapping tables, scopes, relations, and columns to English search keywords.',
                             ],
                             [
                                 'role' => 'user',
@@ -98,7 +98,7 @@ Generate a JSON object with this structure:
     }
   }
 }
-Include clear English and Arabic keywords for each table, scope, relation, and column.
+Include clear English keywords for each table, scope, relation, and column.
 PROMPT;
     }
 
