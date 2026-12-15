@@ -95,7 +95,7 @@ final class QuestionSnapshotService
 
         /** @var Builder $baseQuery */
         $baseQuery = $modelClass::query();
-        $this->queryApplier->apply($baseQuery, $tableCfg, $scopes, $filters);
+        (app(QueryResolverEngine::class))->applyToBuilder($baseQuery, $tableCfg, $scopes, $filters);
 
         $countToday = (float) (clone $baseQuery)
             ->whereBetween($dateColumn, [$todayStart->utc(), $todayEnd->utc()])

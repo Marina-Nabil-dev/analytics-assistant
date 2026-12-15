@@ -1,0 +1,451 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Bolbol\AnalyticsAssistant\Support;
+
+use Bolbol\AnalyticsAssistant\Normalizers\ArabicTextNormalizer;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Throwable;
+
+final class QueryResolverEngine
+{
+    public function __construct(
+        private readonly ArabicTextNormalizer $normalizer,
+    ) {}
+
+    /**
+     * Breaks a question into tokens/keywords, resolves the target table/model,
+     * and maps remaining terms into scopes, relation filters, and column conditions.
+     *
+     * @param array<string, array<string, mixed>> $tablesConfig
+     * @return array{
+     *     matched_tables: array<int, string>,
+     *     tokens: array<int, string>,
+     *     scopes: array<int, string>,
+     *     filters: array<string, mixed>,
+     *     period: ?string
+     * }
+     */
+    public function parse(string $question, array $tablesConfig): array
+    {
+        $normResult = $this->normalizer->normalize($question);
+        $normQ = $normResult->normalized;
+        $lowerQ = mb_strtolower($question, 'UTF-8');
+
+        $tokens = $this->extractKeywords($normQ, $lowerQ);
+        $matchedTables = $this->matchTables($normQ, $lowerQ, $tokens, $tablesConfig);
+        $period = $this->detectPeriod($normQ, $lowerQ);
+
+        $primaryTable = $matchedTables[0] ?? (string) (array_key_first($tablesConfig) ?? '');
+        $tableCfg = $primaryTable !== '' ? ($tablesConfig[$primaryTable] ?? []) : [];
+
+        $scopes = $this->resolveScopes($normQ, $lowerQ, $tokens, $tableCfg);
+        $filters = $this->resolveFilters($normQ, $lowerQ, $tokens, $tableCfg, $scopes);
+
+        return [
+            'matched_tables' => $matchedTables,
+            'tokens' => $tokens,
+            'scopes' => $scopes,
+            'filters' => $filters,
+            'period' => $period,
+        ];
+    }
+
+    /**
+     * Applies resolved scopes and column/relation filters safely onto an Eloquent builder.
+     *
+     * @param array<string, mixed> $tableConfig
+     * @param array<int, string> $scopes
+     * @param array<string, mixed> $filters
+     */
+    public function applyToBuilder(
+        Builder $query,
+        array $tableConfig,
+        array $scopes = [],
+        array $filters = [],
+    ): Builder {
+        $modelClass = (string) ($tableConfig['model'] ?? '');
+        $allowedScopes = (array) ($tableConfig['scopes'] ?? []);
+        $relationsConfig = (array) ($tableConfig['relations'] ?? []);
+        $extraWheres = (array) ($tableConfig['extra_wheres'] ?? []);
+
+        foreach ($scopes as $scopeName) {
+            $scopeKey = (string) $scopeName;
+            if (!array_key_exists($scopeKey, $allowedScopes)) {
+                continue;
+            }
+
+            $scopeMethod = 'scope' . Str::studly($scopeKey);
+            if ($modelClass !== '' && class_exists($modelClass) && !method_exists($modelClass, $scopeMethod)) {
+                continue;
+            }
+
+            $scopeDefinition = $allowedScopes[$scopeKey];
+            if (is_string($scopeDefinition)) {
+                $query->{$scopeDefinition}();
+            } elseif (is_array($scopeDefinition)) {
+                $query->{$scopeKey}(...array_values($scopeDefinition));
+            } else {
+                $query->{$scopeKey}();
+            }
+        }
+
+        foreach ($extraWheres as $where) {
+            if (!is_array($where) || empty($where['column'])) {
+                continue;
+            }
+            $query->where(
+                (string) $where['column'],
+                (string) ($where['operator'] ?? '='),
+                $where['value'] ?? null
+            );
+        }
+
+        $tableColumns = $this->resolveTableColumns($modelClass, $tableConfig);
+
+        foreach ($filters as $filterKey => $filterValue) {
+            if ($filterValue === null || $filterValue === '') {
+                continue;
+            }
+
+            if (isset($relationsConfig[$filterKey]) && is_array($relationsConfig[$filterKey])) {
+                $rel = $relationsConfig[$filterKey];
+                $relationName = (string) ($rel['relation'] ?? '');
+                $relationColumn = (string) ($rel['column'] ?? '');
+                if ($relationName !== '' && $relationColumn !== '') {
+                    $query->whereHas($relationName, static function (Builder $relQuery) use ($relationColumn, $filterValue): void {
+                        if (is_array($filterValue)) {
+                            $relQuery->whereIn($relationColumn, $filterValue);
+                        } else {
+                            $relQuery->where($relationColumn, $filterValue);
+                        }
+                    });
+                }
+                continue;
+            }
+
+            if ($tableColumns !== [] && !in_array((string) $filterKey, $tableColumns, true)) {
+                continue;
+            }
+
+            if (is_array($filterValue)) {
+                $query->whereIn((string) $filterKey, $filterValue);
+            } else {
+                $query->where((string) $filterKey, $filterValue);
+            }
+        }
+
+        return $query;
+    }
+
+    /**
+     * Breaks text into meaningful search keywords, stripping common Arabic/English question stop words.
+     *
+     * @return array<int, string>
+     */
+    private function extractKeywords(string $normQ, string $lowerQ): array
+    {
+        $stopWords = [
+            'كم', 'كام', 'عدد', 'ما', 'هو', 'هي', 'ماهو', 'ماهي', 'في', 'من', 'على', 'عن', 'الى', 'إلى',
+            'عندي', 'عنا', 'لدينا', 'اللي', 'التي', 'الذي', 'ده', 'دي', 'دا', 'هذا', 'هذه', 'تلك',
+            'how', 'many', 'much', 'count', 'of', 'the', 'a', 'an', 'in', 'on', 'for', 'at', 'to', 'is', 'are', 'my',
+        ];
+
+        $combined = preg_replace('/[^\p{L}\p{N}\s_]+/u', ' ', $normQ . ' ' . $lowerQ) ?? '';
+        $parts = preg_split('/\s+/u', trim($combined)) ?: [];
+
+        $keywords = [];
+        foreach ($parts as $part) {
+            $clean = trim($part);
+            if ($clean === '' || mb_strlen($clean, 'UTF-8') < 2) {
+                continue;
+            }
+            if (in_array($clean, $stopWords, true)) {
+                continue;
+            }
+            $keywords[] = $clean;
+        }
+
+        return array_values(array_unique($keywords));
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $tablesConfig
+     * @param array<int, string> $tokens
+     * @return array<int, string>
+     */
+    private function matchTables(string $normQ, string $lowerQ, array $tokens, array $tablesConfig): array
+    {
+        $scored = [];
+
+        foreach ($tablesConfig as $tbl => $cfg) {
+            $candidates = array_merge(
+                [(string) $tbl, str_replace('_', ' ', (string) $tbl), Str::singular((string) $tbl)],
+                (array) ($cfg['keywords'] ?? [])
+            );
+
+            $bestScore = 0;
+            foreach ($candidates as $kw) {
+                $kwStr = trim((string) $kw);
+                if ($kwStr === '') {
+                    continue;
+                }
+                $normKw = $this->normalizer->normalize($kwStr)->normalized;
+                $lowerKw = mb_strtolower($kwStr, 'UTF-8');
+
+                $matched = ($normKw !== '' && $this->containsTerm($normQ, $tokens, $normKw))
+                    || ($lowerKw !== '' && $this->containsTerm($lowerQ, $tokens, $lowerKw));
+
+                if ($matched) {
+                    $bestScore = max($bestScore, mb_strlen($kwStr, 'UTF-8'));
+                }
+            }
+
+            if ($bestScore > 0) {
+                $scored[(string) $tbl] = $bestScore;
+            }
+        }
+
+        arsort($scored);
+
+        return array_keys($scored);
+    }
+
+    /**
+     * @param array<int, string> $tokens
+     */
+    private function containsTerm(string $haystack, array $tokens, string $needle): bool
+    {
+        if ($needle === '') {
+            return false;
+        }
+
+        if (str_contains($haystack, $needle)) {
+            return true;
+        }
+
+        foreach ($tokens as $tok) {
+            if ($tok === $needle || str_starts_with($tok, $needle) || str_starts_with($needle, $tok)) {
+                if (mb_strlen($tok, 'UTF-8') >= 3) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $tableCfg
+     * @param array<int, string> $tokens
+     * @return array<int, string>
+     */
+    private function resolveScopes(string $normQ, string $lowerQ, array $tokens, array $tableCfg): array
+    {
+        $allowedScopes = array_keys((array) ($tableCfg['scopes'] ?? []));
+        if ($allowedScopes === []) {
+            return [];
+        }
+
+        $modelClass = (string) ($tableCfg['model'] ?? '');
+        $scopeKwMap = (array) ($tableCfg['scope_keywords'] ?? []);
+        $matched = [];
+
+        foreach ($allowedScopes as $scopeName) {
+            $scopeStr = (string) $scopeName;
+            $scopeMethod = 'scope' . Str::studly($scopeStr);
+            if ($modelClass !== '' && class_exists($modelClass) && !method_exists($modelClass, $scopeMethod)) {
+                continue;
+            }
+
+            $keywords = array_merge(
+                [$scopeStr, str_replace('_', ' ', $scopeStr)],
+                $this->defaultAttributeSynonyms($scopeStr),
+                (array) ($scopeKwMap[$scopeStr]['keywords'] ?? [])
+            );
+
+            foreach ($keywords as $kw) {
+                $kwStr = trim((string) $kw);
+                if ($kwStr === '') {
+                    continue;
+                }
+                $normKw = $this->normalizer->normalize($kwStr)->normalized;
+                $lowerKw = mb_strtolower($kwStr, 'UTF-8');
+
+                if (($normKw !== '' && $this->containsTerm($normQ, $tokens, $normKw))
+                    || ($lowerKw !== '' && $this->containsTerm($lowerQ, $tokens, $lowerKw))) {
+                    $matched[] = $scopeStr;
+                    break;
+                }
+            }
+        }
+
+        return array_values(array_unique($matched));
+    }
+
+    /**
+     * Maps remaining question words (like "used", "new", "published", "مستعمل", "جديد", "منشور")
+     * onto actual database columns when a matching scope does not already handle the concept.
+     *
+     * @param array<string, mixed> $tableCfg
+     * @param array<int, string> $tokens
+     * @param array<int, string> $alreadyMatchedScopes
+     * @return array<string, mixed>
+     */
+    private function resolveFilters(
+        string $normQ,
+        string $lowerQ,
+        array $tokens,
+        array $tableCfg,
+        array $alreadyMatchedScopes,
+    ): array {
+        $modelClass = (string) ($tableCfg['model'] ?? '');
+        $columns = $this->resolveTableColumns($modelClass, $tableCfg);
+        if ($columns === []) {
+            return [];
+        }
+
+        $filters = [];
+        $hasScope = static fn (string $needle): bool => in_array($needle, $alreadyMatchedScopes, true);
+
+        // 1. Condition / State: used vs new
+        $conditionCol = $this->pickColumn($columns, ['condition', 'product_condition', 'item_condition', 'type', 'state']);
+        if ($conditionCol !== null && !$hasScope('used') && !$hasScope('new')) {
+            if ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['used', 'مستعمل', 'مستعملة', 'مستعمله', 'مستخدم'])) {
+                $filters[$conditionCol] = 'used';
+            } elseif ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['new', 'جديد', 'جديدة', 'جديده', 'زيرو'])) {
+                $filters[$conditionCol] = 'new';
+            }
+        }
+
+        // 2. Published / Active / Draft status
+        $statusCol = $this->pickColumn($columns, ['status', 'publish_status', 'state']);
+        $isPublishedCol = $this->pickColumn($columns, ['is_published', 'published', 'is_active', 'active']);
+
+        if (!$hasScope('published') && !$hasScope('active')) {
+            if ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['published', 'publish', 'منشور', 'منشورة', 'منشوره', 'منشوره', 'مفعل', 'نشط'])) {
+                if ($isPublishedCol !== null) {
+                    $filters[$isPublishedCol] = 1;
+                } elseif ($statusCol !== null) {
+                    $filters[$statusCol] = 'published';
+                }
+            } elseif ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['draft', 'مسودة', 'مسوده', 'غير منشور'])) {
+                if ($isPublishedCol !== null) {
+                    $filters[$isPublishedCol] = 0;
+                } elseif ($statusCol !== null) {
+                    $filters[$statusCol] = 'draft';
+                }
+            }
+        }
+
+        return $filters;
+    }
+
+    /**
+     * @param array<int, string> $columns
+     * @param array<int, string> $candidates
+     */
+    private function pickColumn(array $columns, array $candidates): ?string
+    {
+        foreach ($candidates as $col) {
+            if (in_array($col, $columns, true)) {
+                return $col;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param array<int, string> $keywords
+     * @param array<int, string> $tokens
+     */
+    private function hasAnyKeyword(string $normQ, string $lowerQ, array $tokens, array $keywords): bool
+    {
+        foreach ($keywords as $kw) {
+            $normKw = $this->normalizer->normalize($kw)->normalized;
+            $lowerKw = mb_strtolower($kw, 'UTF-8');
+            if (($normKw !== '' && $this->containsTerm($normQ, $tokens, $normKw))
+                || ($lowerKw !== '' && $this->containsTerm($lowerQ, $tokens, $lowerKw))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function defaultAttributeSynonyms(string $name): array
+    {
+        return match (strtolower($name)) {
+            'published', 'publish' => ['published', 'publish', 'منشور', 'منشورة', 'منشوره', 'منشوره'],
+            'active' => ['active', 'نشط', 'مفعل', 'فعال'],
+            'used' => ['used', 'مستعمل', 'مستعملة', 'مستعمله'],
+            'new' => ['new', 'جديد', 'جديدة', 'جديده'],
+            default => [],
+        };
+    }
+
+    private function detectPeriod(string $normQ, string $lowerQ): ?string
+    {
+        if (
+            str_contains($normQ, 'اليوم') ||
+            str_contains($normQ, 'النهارده') ||
+            str_contains($normQ, 'انهارده') ||
+            str_contains($lowerQ, 'today')
+        ) {
+            return 'today';
+        }
+
+        if (
+            str_contains($normQ, '7 ايام') ||
+            str_contains($normQ, '7 يوم') ||
+            str_contains($normQ, 'اسبوع') ||
+            str_contains($lowerQ, '7 days') ||
+            str_contains($lowerQ, '7d') ||
+            str_contains($lowerQ, 'week')
+        ) {
+            return 'last_7_days';
+        }
+
+        if (
+            str_contains($normQ, '30 يوم') ||
+            str_contains($normQ, '30 ايام') ||
+            str_contains($normQ, 'شهر') ||
+            str_contains($lowerQ, '30 days') ||
+            str_contains($lowerQ, '30d') ||
+            str_contains($lowerQ, 'month')
+        ) {
+            return 'last_30_days';
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $tableCfg
+     * @return array<int, string>
+     */
+    private function resolveTableColumns(string $modelClass, array $tableCfg): array
+    {
+        if (!empty($tableCfg['columns']) && is_array($tableCfg['columns'])) {
+            return array_map(static fn ($c): string => (string) $c, $tableCfg['columns']);
+        }
+
+        if ($modelClass === '' || !class_exists($modelClass) || !is_subclass_of($modelClass, Model::class)) {
+            return [];
+        }
+
+        try {
+            /** @var Model $model */
+            $model = new $modelClass();
+            return Schema::getColumnListing($model->getTable());
+        } catch (Throwable) {
+            return [];
+        }
+    }
+}

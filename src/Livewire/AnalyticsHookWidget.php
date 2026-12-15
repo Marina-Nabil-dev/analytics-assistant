@@ -6,6 +6,7 @@ namespace Bolbol\AnalyticsAssistant\Livewire;
 
 use Bolbol\AnalyticsAssistant\Normalizers\ArabicTextNormalizer;
 use Bolbol\AnalyticsAssistant\Support\ModelScopeRelationInspector;
+use Bolbol\AnalyticsAssistant\Support\QueryResolverEngine;
 use Bolbol\AnalyticsAssistant\Support\QuestionSnapshotService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\DB;
@@ -75,6 +76,7 @@ final class AnalyticsHookWidget extends Component
         QuestionSnapshotService $snapshotService,
         ArabicTextNormalizer $normalizer,
         ModelScopeRelationInspector $inspector,
+        ?QueryResolverEngine $engine = null,
     ): void {
         $trimmed = trim($this->question);
         if ($trimmed === '') {
@@ -90,7 +92,11 @@ final class AnalyticsHookWidget extends Component
             'text' => $trimmed,
         ];
 
-        $matchedTables = $this->detectMatchingTables($trimmed, $normalizer, $tablesConfig);
+                $resolver = $engine ?? app(QueryResolverEngine::class);
+        $parsed = $resolver->parse($trimmed, $tablesConfig);
+        $matchedTables = $parsed['matched_tables'] !== []
+            ? $parsed['matched_tables']
+            : $this->detectMatchingTables($trimmed, $normalizer, $tablesConfig);
 
         if (count($matchedTables) > 1) {
             $this->pendingQuestion = $trimmed;
@@ -135,13 +141,24 @@ final class AnalyticsHookWidget extends Component
         }
 
         $this->tableName = $targetTable;
-        $this->executeQuestionForTable($trimmed, $targetTable, $tablesConfig[$targetTable], $snapshotService, $normalizer);
+        $this->executeQuestionForTable(
+            $trimmed,
+            $targetTable,
+            $tablesConfig[$targetTable],
+            $snapshotService,
+            $normalizer,
+            $parsed['scopes'] ?? [],
+            $parsed['filters'] ?? [],
+            $parsed['period'] ?? null,
+        );
         $this->question = '';
         $this->refreshSuggestedQuestions();
     }
 
     /**
      * @param array<string, mixed> $tableConfig
+     * @param array<int, string> $resolvedScopes
+     * @param array<string, mixed> $resolvedFilters
      */
     private function executeQuestionForTable(
         string $question,
@@ -149,6 +166,9 @@ final class AnalyticsHookWidget extends Component
         array $tableConfig,
         QuestionSnapshotService $snapshotService,
         ArabicTextNormalizer $normalizer,
+        array $resolvedScopes = [],
+        array $resolvedFilters = [],
+        ?string $resolvedPeriod = null,
     ): void {
         $currentTables = (array) config('analytics-assistant.tables', []);
         if (!isset($currentTables[$targetTable])) {
@@ -156,15 +176,18 @@ final class AnalyticsHookWidget extends Component
             config(['analytics-assistant.tables' => $currentTables]);
         }
 
-        $detectedScopes = $this->detectScopesFromQuestion($question, $normalizer, $tableConfig);
-        $detectedPeriod = $this->detectPeriodFromQuestion($question, $normalizer);
+        $detectedScopes = $resolvedScopes !== []
+            ? $resolvedScopes
+            : $this->detectScopesFromQuestion($question, $normalizer, $tableConfig);
+        $detectedPeriod = $resolvedPeriod ?? $this->detectPeriodFromQuestion($question, $normalizer);
 
         try {
             $result = $snapshotService->ask(
                 question: $question,
                 tableName: $targetTable,
-                requestedPeriod: $detectedPeriod ?? 'today',
+                requestedPeriod: $detectedPeriod ?? 'last_30_days',
                 scopes: $detectedScopes,
+                filters: $resolvedFilters,
             );
         } catch (\Throwable $e) {
             $isArabicErr = str_starts_with(strtolower((string) app()->getLocale()), 'ar');
@@ -200,10 +223,9 @@ final class AnalyticsHookWidget extends Component
             $valStr = $fmt($c30);
             $text = $isArabic ? "آخر 30 يوم: {$valStr}" : "Last 30 days: {$valStr}";
         } else {
-            // General question without explicit period -> show total/count cleanly (e.g., "24 إعلان" or "24 ads")
-            $val = max($c30, $c7, $cToday);
+            $val = (float) ($result['value'] ?? $c30);
             $valStr = $fmt($val);
-            $isSingle = ((float) $val === 1.0);
+            $isSingle = ($val === 1.0);
             $text = $isArabic
                 ? ($isSingle ? "{$valStr} {$entitySingularAr}" : "{$valStr} {$entityPluralAr}")
                 : ($isSingle ? "{$valStr} {$entitySingularEn}" : "{$valStr} {$entityPluralEn}");
@@ -215,7 +237,6 @@ final class AnalyticsHookWidget extends Component
             'text' => $text,
         ];
     }
-
     private function detectPeriodFromQuestion(string $question, ArabicTextNormalizer $normalizer): ?string
     {
         $norm = $normalizer->normalize($question)->normalized;

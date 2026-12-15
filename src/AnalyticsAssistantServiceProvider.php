@@ -12,6 +12,7 @@ use Bolbol\AnalyticsAssistant\Support\AiKeywordGenerator;
 use Bolbol\AnalyticsAssistant\Support\GenericQueryApplier;
 use Bolbol\AnalyticsAssistant\Support\MetricKeyBuilder;
 use Bolbol\AnalyticsAssistant\Support\ModelScopeRelationInspector;
+use Bolbol\AnalyticsAssistant\Support\QueryResolverEngine;
 use Bolbol\AnalyticsAssistant\Support\QuestionSnapshotService;
 use Illuminate\Console\Scheduling\Schedule;
 use Bolbol\AnalyticsAssistant\Livewire\AnalyticsHookWidget;
@@ -29,6 +30,7 @@ final class AnalyticsAssistantServiceProvider extends ServiceProvider
         $this->app->singleton(GenericQueryApplier::class);
         $this->app->singleton(ModelScopeRelationInspector::class);
         $this->app->singleton(AiKeywordGenerator::class);
+        $this->app->singleton(QueryResolverEngine::class);
         $this->app->singleton(QuestionSnapshotService::class);
     }
 
