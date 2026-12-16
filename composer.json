@@ -1,24 +1,32 @@
 {
-    "name": "bolbol/analytics-assistant",
-    "description": "Generic Laravel analytics assistant with single-record question snapshots, morning count sync schedule, table-prefixed filter metric keys, model scope/relation inspection, and AI keyword JSON generation.",
-    "type": "library",
-    "license": "MIT",
-    "require": {
-        "php": "^8.2|^8.3|^8.4",
-        "illuminate/support": "^11.0|^12.0|^13.0",
-        "illuminate/database": "^11.0|^12.0|^13.0",
-        "illuminate/console": "^11.0|^12.0|^13.0"
-    },
-    "autoload": {
-        "psr-4": {
-            "Bolbol\\AnalyticsAssistant\\": "src/"
-        }
-    },
-    "extra": {
-        "laravel": {
-            "providers": [
-                "Bolbol\\AnalyticsAssistant\\AnalyticsAssistantServiceProvider"
-            ]
-        }
+  "name": "bolbol/analytics-assistant",
+  "description": "Zero-hallucination bilingual (Arabic & English) analytics assistant for Laravel powered by the Laravel AI SDK.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": "^8.2|^8.3|^8.4",
+    "illuminate/support": "^11.0|^12.0|^13.0",
+    "laravel/ai": "^1.0"
+  },
+  "require-dev": {
+    "pestphp/pest": "^3.0|^4.0",
+    "orchestra/testbench": "^9.0|^10.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "Bolbol\\AnalyticsAssistant\\": "src/"
     }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "Bolbol\\AnalyticsAssistant\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Bolbol\\AnalyticsAssistant\\AnalyticsAssistantServiceProvider"
+      ]
+    }
+  }
 }
