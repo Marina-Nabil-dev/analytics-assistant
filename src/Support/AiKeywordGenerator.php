@@ -181,11 +181,14 @@ final class AiKeywordGenerator
             $aiCols = (array) ($aiEntry['columns'] ?? []);
             foreach ((array) ($info['columns'] ?? []) as $col) {
                 $colStr = (string) $col;
-                $columnsOutput[$colStr] = array_values(array_unique(array_merge(
-                    [$colStr, str_replace('_', ' ', $colStr)],
-                    $this->arabicKeywordsForColumn($colStr),
+                $colBundle = $this->arabicBundleForTable($colStr, '');
+                $colAr = $colBundle['label_ar'] !== $colStr ? [$colBundle['label_ar']] : [];
+                $columnsOutput[$colStr] = array_values(array_unique(array_filter(array_merge(
+                    [$colStr],
+                    $this->arabicKeywordsForColumn($colStr, $translations),
+                    $colAr,
                     (array) ($aiCols[$colStr] ?? [])
-                )));
+                ))));
             }
 
             $tablesOutput[$tableStr] = [
@@ -198,6 +201,79 @@ final class AiKeywordGenerator
                 'relations' => $relationsOutput,
                 'columns' => $columnsOutput,
             ];
+        }
+
+
+        if ($enabled && $apiKey !== '') {
+            $untranslatedTerms = [];
+            foreach ($tablesOutput as $tblKey => $tblVal) {
+                $lbl = (string) ($tblVal['label_ar'] ?? '');
+                if ($lbl === '' || !preg_match('/\p{Arabic}/u', $lbl)) {
+                    $untranslatedTerms[$tblKey] = [
+                        'label_ar' => $lbl,
+                        'label_en' => $tblVal['label_en'] ?? $tblKey,
+                    ];
+                }
+            }
+
+            if ($untranslatedTerms !== []) {
+                try {
+                    $extraPrompt = "Translate these table/model names into natural Arabic (label_ar) and provide Arabic search keywords (keywords) for each:\n"
+                        . json_encode($untranslatedTerms, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+                        . "\nReturn strictly JSON: {\"tables\": {\"<table_name>\": {\"label_ar\": \"...\", \"keywords\": [\"...\"]}}}";
+
+                    $rawExtra = '';
+                    if ($driver === 'gemini' || str_contains($endpoint, 'generativelanguage.googleapis.com')) {
+                        $url = $endpoint !== ''
+                            ? $endpoint
+                            : "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent";
+                        if (!str_contains($url, 'key=')) {
+                            $sep = str_contains($url, '?') ? '&' : '?';
+                            $url .= $sep . 'key=' . urlencode($apiKey);
+                        }
+                        $resp = Http::timeout($timeout)->post($url, [
+                            'contents' => [['parts' => [['text' => $extraPrompt]]]],
+                            'generationConfig' => ['responseMimeType' => 'application/json'],
+                        ]);
+                        if ($resp->successful()) {
+                            $rawExtra = (string) data_get($resp->json(), 'candidates.0.content.parts.0.text', '');
+                        }
+                    } elseif ($endpoint !== '') {
+                        $resp = Http::withToken($apiKey)->timeout($timeout)->post($endpoint, [
+                            'model' => $model,
+                            'response_format' => ['type' => 'json_object'],
+                            'messages' => [['role' => 'user', 'content' => $extraPrompt]],
+                        ]);
+                        if ($resp->successful()) {
+                            $rawExtra = (string) data_get($resp->json(), 'choices.0.message.content', '');
+                        }
+                    }
+
+                    if ($rawExtra !== '') {
+                        $decExtra = json_decode($rawExtra, true);
+                        if (is_array($decExtra) && isset($decExtra['tables']) && is_array($decExtra['tables'])) {
+                            foreach ($decExtra['tables'] as $tName => $tPatch) {
+                                if (!isset($tablesOutput[$tName]) || !is_array($tPatch)) {
+                                    continue;
+                                }
+                                $newLbl = trim((string) ($tPatch['label_ar'] ?? ''));
+                                if ($newLbl !== '' && preg_match('/\p{Arabic}/u', $newLbl)) {
+                                    $tablesOutput[$tName]['label_ar'] = $newLbl;
+                                    $tablesOutput[$tName]['keywords'] = array_values(array_unique(array_merge(
+                                        (array) ($tablesOutput[$tName]['keywords'] ?? []),
+                                        [$newLbl],
+                                        $this->expandArabicVariants($newLbl),
+                                        (array) ($tPatch['keywords'] ?? [])
+                                    )));
+                                    $usedAi = true;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable) {
+                    // Ignore secondary pass failure
+                }
+            }
         }
 
         return [
@@ -284,6 +360,32 @@ PROMPT;
             'brands' => ['label_ar' => 'الماركات', 'keywords' => ['ماركة', 'الماركة', 'ماركات', 'الماركات', 'براند', 'براندات']],
             'reviews' => ['label_ar' => 'التقييمات', 'keywords' => ['تقييم', 'تقييمات', 'التقييمات']],
             'notifications' => ['label_ar' => 'الإشعارات', 'keywords' => ['اشعار', 'إشعار', 'اشعارات', 'إشعارات', 'الإشعارات']],
+            'auctions' => ['label_ar' => 'المزادات', 'keywords' => ['مزاد', 'المزاد', 'مزادات', 'المزادات']],
+            'auction' => ['label_ar' => 'المزادات', 'keywords' => ['مزاد', 'المزاد', 'مزادات', 'المزادات']],
+            'bids' => ['label_ar' => 'المزايدات', 'keywords' => ['مزايدة', 'المزايدة', 'مزايدات', 'المزايدات']],
+            'bid' => ['label_ar' => 'المزايدات', 'keywords' => ['مزايدة', 'المزايدة', 'مزايدات', 'المزايدات']],
+            'carts' => ['label_ar' => 'سلات التسوق', 'keywords' => ['سلة', 'السلة', 'سلات', 'عربة التسوق']],
+            'cart_items' => ['label_ar' => 'عناصر السلة', 'keywords' => ['عنصر السلة', 'عناصر السلة']],
+            'order_items' => ['label_ar' => 'عناصر الطلبات', 'keywords' => ['عنصر طلب', 'عناصر الطلب', 'عناصر الطلبات']],
+            'coupons' => ['label_ar' => 'كوبونات الخصم', 'keywords' => ['كوبون', 'كوبونات', 'خصم', 'خصومات']],
+            'discounts' => ['label_ar' => 'الخصومات', 'keywords' => ['خصم', 'الخصم', 'خصومات', 'الخصومات']],
+            'wallets' => ['label_ar' => 'المحافظ', 'keywords' => ['محفظة', 'المحفظة', 'محافظ', 'المحافظ']],
+            'transactions' => ['label_ar' => 'المعاملات', 'keywords' => ['معاملة', 'المعاملة', 'معاملات', 'المعاملات', 'عملية', 'عمليات']],
+            'addresses' => ['label_ar' => 'العناوين', 'keywords' => ['عنوان', 'العنوان', 'عناوين', 'العناوين']],
+            'cities' => ['label_ar' => 'المدن', 'keywords' => ['مدينة', 'المدينة', 'مدن', 'المدن']],
+            'countries' => ['label_ar' => 'الدول', 'keywords' => ['دولة', 'الدولة', 'دول', 'الدول', 'بلد', 'بلاد']],
+            'attributes' => ['label_ar' => 'الخصائص', 'keywords' => ['خاصية', 'الخاصية', 'خصائص', 'الخصائص', 'مواصفات']],
+            'tags' => ['label_ar' => 'الوسوم', 'keywords' => ['وسم', 'الوسم', 'وسوم', 'الوسوم', 'تاج', 'تاجات']],
+            'banners' => ['label_ar' => 'البانرات', 'keywords' => ['بانر', 'البانر', 'بانرات', 'البانرات']],
+            'sliders' => ['label_ar' => 'السلايدر', 'keywords' => ['سلايدر', 'السلايدر', 'بنرات']],
+            'messages' => ['label_ar' => 'الرسائل', 'keywords' => ['رسالة', 'الرسالة', 'رسائل', 'الرسائل']],
+            'tickets' => ['label_ar' => 'التذاكر', 'keywords' => ['تذكرة', 'التذكرة', 'تذاكر', 'الدعم الفني']],
+            'reports' => ['label_ar' => 'البلاغات', 'keywords' => ['بلاغ', 'البلاغ', 'بلاغات', 'تقارير']],
+            'favorites' => ['label_ar' => 'المفضلة', 'keywords' => ['مفضل', 'المفضلة', 'مفضلات']],
+            'wishlists' => ['label_ar' => 'قوائم الأمنيات', 'keywords' => ['مفضلة', 'قائمة الأمنيات', 'أمنيات']],
+            'media' => ['label_ar' => 'الوسائط', 'keywords' => ['وسائط', 'الوسائط', 'ملف', 'ملفات', 'صور', 'صورة']],
+            'activity_log' => ['label_ar' => 'سجل النشاطات', 'keywords' => ['سجل النشاط', 'سجل النشاطات', 'نشاطات']],
+            'audit_logs' => ['label_ar' => 'سجلات التدقيق', 'keywords' => ['سجل التدقيق', 'سجلات التدقيق']],
         ];
 
         if (isset($dict[$lower])) {
@@ -339,6 +441,76 @@ PROMPT;
             'settings' => 'إعدادات',
             'log' => 'سجل',
             'logs' => 'سجلات',
+            'auction' => 'مزاد',
+            'auctions' => 'مزادات',
+            'bid' => 'مزايدة',
+            'bids' => 'مزايدات',
+            'cart' => 'سلة',
+            'carts' => 'سلات',
+            'coupon' => 'كوبون',
+            'coupons' => 'كوبونات',
+            'discount' => 'خصم',
+            'discounts' => 'خصومات',
+            'wallet' => 'محفظة',
+            'wallets' => 'محافظ',
+            'transaction' => 'معاملة',
+            'transactions' => 'معاملات',
+            'address' => 'عنوان',
+            'addresses' => 'عناوين',
+            'city' => 'مدينة',
+            'cities' => 'مدن',
+            'country' => 'دولة',
+            'countries' => 'دول',
+            'attribute' => 'خاصية',
+            'attributes' => 'خصائص',
+            'tag' => 'وسم',
+            'tags' => 'وسوم',
+            'banner' => 'بانر',
+            'banners' => 'بانرات',
+            'message' => 'رسالة',
+            'messages' => 'رسائل',
+            'ticket' => 'تذكرة',
+            'tickets' => 'تذاكر',
+            'report' => 'بلاغ',
+            'reports' => 'بلاغات',
+            'favorite' => 'مفضلة',
+            'favorites' => 'مفضلات',
+            'wishlist' => 'مفضلة',
+            'wishlists' => 'مفضلات',
+            'media' => 'وسائط',
+            'image' => 'صورة',
+            'images' => 'صور',
+            'file' => 'ملف',
+            'files' => 'ملفات',
+            'review' => 'تقييم',
+            'reviews' => 'تقييمات',
+            'notification' => 'إشعار',
+            'notifications' => 'إشعارات',
+            'payment' => 'دفعة',
+            'payments' => 'مدفوعات',
+            'invoice' => 'فاتورة',
+            'invoices' => 'فواتير',
+            'active' => 'نشط',
+            'published' => 'منشور',
+            'draft' => 'مسودة',
+            'status' => 'حالة',
+            'type' => 'نوع',
+            'name' => 'اسم',
+            'title' => 'عنوان',
+            'description' => 'وصف',
+            'price' => 'سعر',
+            'amount' => 'مبلغ',
+            'total' => 'إجمالي',
+            'count' => 'عدد',
+            'date' => 'تاريخ',
+            'created' => 'إنشاء',
+            'updated' => 'تحديث',
+            'deleted' => 'حذف',
+            'approved' => 'مقبول',
+            'pending' => 'قيد الانتظار',
+            'rejected' => 'مرفوض',
+            'cancelled' => 'ملغي',
+            'completed' => 'مكتمل',
         ];
 
         $translatedParts = [];
@@ -387,16 +559,111 @@ PROMPT;
     /**
      * @return array<int, string>
      */
-    private function arabicKeywordsForColumn(string $col): array
+    /**
+     * @param array<string, array<string, string>> $translations
+     * @return array<int, string>
+     */
+    private function arabicKeywordsForColumn(string $col, array $translations = []): array
     {
-        return match (strtolower($col)) {
-            'status' => ['حالة', 'الحالة'],
-            'condition' => ['حالة', 'الحالة', 'مستعمل', 'جديد'],
-            'price' => ['سعر', 'السعر'],
-            'title', 'name' => ['اسم', 'الاسم', 'عنوان', 'العنوان'],
-            'created_at' => ['تاريخ الانشاء', 'تاريخ الإنشاء'],
-            default => [],
-        };
+        $lower = strtolower(trim($col));
+        if ($lower === '') {
+            return [];
+        }
+
+        $exactMap = [
+            'id' => ['المعرف', 'رقم', 'الرقم'],
+            'uuid' => ['المعرف', 'رمز'],
+            'slug' => ['الرابط', 'رمز'],
+            'code' => ['الكود', 'الرمز', 'كود'],
+            'email' => ['البريد الالكتروني', 'البريد الإلكتروني', 'ايميل'],
+            'phone', 'mobile', 'tel' => ['رقم الهاتف', 'الهاتف', 'الموبايل', 'الجوال', 'رقم التليفون'],
+            'address' => ['العنوان', 'عنوان'],
+            'city' => ['المدينة', 'المدينة', 'مدينة'],
+            'country' => ['الدولة', 'البلد'],
+            'state' => ['المحافظة', 'الحالة'],
+            'price' => ['السعر', 'سعر'],
+            'original_price', 'regular_price' => ['السعر الأصلي', 'السعر الاصلي'],
+            'sale_price', 'offer_price', 'discounted_price' => ['سعر العرض', 'سعر الخصم', 'سعر البيع'],
+            'discount' => ['الخصم', 'خصم'],
+            'tax' => ['الضريبة', 'الضرائب'],
+            'total' => ['الإجمالي', 'الاجمالي', 'المجموع'],
+            'amount' => ['المبلغ', 'القيمة'],
+            'quantity', 'qty' => ['الكمية', 'الكميه', 'العدد'],
+            'stock' => ['المخزون', 'الكمية'],
+            'status' => ['الحالة', 'حالة'],
+            'condition' => ['الحالة', 'حالة', 'مستعمل', 'جديد'],
+            'type' => ['النوع', 'نوع'],
+            'role' => ['الدور', 'الصلاحية'],
+            'is_active', 'active' => ['نشط', 'مفعل', 'فعال', 'الحالة'],
+            'is_published', 'published' => ['منشور', 'منشورة', 'النشر'],
+            'is_featured', 'featured' => ['مميز', 'مميزة'],
+            'is_verified', 'verified' => ['موثق', 'مؤكد'],
+            'is_used', 'used' => ['مستعمل', 'مستعملة'],
+            'is_new', 'new' => ['جديد', 'جديدة'],
+            'is_approved', 'approved' => ['مقبول', 'معتمد'],
+            'created_at' => ['تاريخ الانشاء', 'تاريخ الإنشاء', 'تاريخ الإضافة'],
+            'updated_at' => ['تاريخ التحديث', 'تاريخ التعديل'],
+            'deleted_at' => ['تاريخ الحذف'],
+            'published_at' => ['تاريخ النشر'],
+            'expires_at', 'expired_at' => ['تاريخ الانتهاء', 'تاريخ الإنتهاء'],
+            'starts_at', 'start_date' => ['تاريخ البداية', 'تاريخ البدء'],
+            'ends_at', 'end_date' => ['تاريخ النهاية', 'تاريخ الانتهاء'],
+            'description', 'desc' => ['الوصف', 'وصف', 'التفاصيل'],
+            'notes', 'note' => ['الملاحظات', 'ملاحظات', 'ملاحظة'],
+            'title' => ['العنوان', 'عنوان', 'الاسم'],
+            'name' => ['الاسم', 'اسم'],
+            'image', 'avatar', 'photo', 'thumbnail' => ['الصورة', 'صورة', 'الصور'],
+            'url', 'link' => ['الرابط', 'رابط'],
+            'order', 'sort_order', 'position' => ['الترتيب', 'ترتيب'],
+        ];
+
+        $result = [];
+
+        if (isset($exactMap[$lower])) {
+            $result = array_merge($result, $exactMap[$lower]);
+        }
+
+        // Foreign key pattern like `user_id`, `dealer_id`, `product_id`, `category_id`
+        if (str_ends_with($lower, '_id') && strlen($lower) > 3) {
+            $baseEntity = substr($lower, 0, -3);
+            $bundle = $this->arabicBundleForTable($baseEntity, '');
+            if ($bundle['label_ar'] !== '' && $bundle['label_ar'] !== $baseEntity) {
+                $result[] = $bundle['label_ar'];
+                $result[] = 'معرف ' . $bundle['label_ar'];
+            }
+        }
+
+        // Token-by-token translation for snake_case column names
+        $parts = preg_split('/[_\-]+/', $lower) ?: [];
+        if (count($parts) > 1) {
+            $translatedParts = [];
+            foreach ($parts as $part) {
+                if ($part === '' || $part === 'is' || $part === 'id') {
+                    continue;
+                }
+                if (isset($exactMap[$part])) {
+                    $translatedParts[] = $exactMap[$part][0];
+                } else {
+                    $b = $this->arabicBundleForTable($part, '');
+                    if ($b['label_ar'] !== '' && $b['label_ar'] !== $part) {
+                        $translatedParts[] = $b['label_ar'];
+                    }
+                }
+            }
+            if ($translatedParts !== []) {
+                $result[] = implode(' ', $translatedParts);
+            }
+        }
+
+        // Also pull matching Arabic terms from project lang files
+        if ($translations !== []) {
+            $langCols = $this->matchTranslationTerms($col, '', $translations);
+            if ($langCols !== []) {
+                $result = array_merge($result, $langCols);
+            }
+        }
+
+        return array_values(array_unique(array_filter($result)));
     }
 
     private function humanizeEnglish(string $tableName, string $modelClass): string

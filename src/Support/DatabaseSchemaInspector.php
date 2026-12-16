@@ -84,7 +84,10 @@ final class DatabaseSchemaInspector
         $extInspector = $this->externalInspector ?? new ExternalCodeSymbolInspector();
         $scanDirs = array_values(array_unique(array_filter([
             $modelsDir,
-            function_exists('app_path') ? app_path() : null,
+            function_exists('app_path') ? app_path('Models') : null,
+            function_exists('app_path') ? app_path('Traits') : null,
+            function_exists('app_path') ? app_path('Concerns') : null,
+            function_exists('base_path') && is_dir(base_path('Modules')) ? base_path('Modules') : null,
         ])));
         $externalSymbols = $extInspector->scanDirectories($scanDirs);
 
@@ -92,14 +95,20 @@ final class DatabaseSchemaInspector
             if (!is_array($tblInfo)) {
                 continue;
             }
-            $tblInfo['scopes'] = array_merge(
-                $externalSymbols['scopes'] ?? [],
-                (array) ($tblInfo['scopes'] ?? [])
-            );
-            $tblInfo['relations'] = array_merge(
-                $externalSymbols['relations'] ?? [],
-                (array) ($tblInfo['relations'] ?? [])
-            );
+            $mClass = (string) ($tblInfo['model'] ?? '');
+            if ($mClass !== '' && class_exists($mClass)) {
+                foreach (($externalSymbols['scopes'] ?? []) as $sName => $sMeta) {
+                    $scopeMethod = 'scope' . Str::studly((string) $sName);
+                    if (method_exists($mClass, $scopeMethod) && !isset($tblInfo['scopes'][$sName])) {
+                        $tblInfo['scopes'][$sName] = $sMeta;
+                    }
+                }
+                foreach (($externalSymbols['relations'] ?? []) as $rName => $rMeta) {
+                    if (method_exists($mClass, (string) $rName) && !isset($tblInfo['relations'][$rName])) {
+                        $tblInfo['relations'][$rName] = $rMeta;
+                    }
+                }
+            }
         }
         unset($tblInfo);
 

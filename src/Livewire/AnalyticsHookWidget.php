@@ -324,12 +324,8 @@ final class AnalyticsHookWidget extends Component
             return [];
         }
 
-        $size = @filesize($keywordsPath);
+        $size = @filesize($keywordsPath) ?: 0;
         $mtime = @filemtime($keywordsPath) ?: 0;
-        if (is_int($size) && $size > 1048576) {
-            // Avoid loading multi-megabyte keywords.json into PHP memory during web/Livewire requests
-            return [];
-        }
 
         $cacheKey = 'analytics_hook_tables:' . md5($keywordsPath . '|' . $mtime . '|' . (string) $size);
 
@@ -361,7 +357,7 @@ final class AnalyticsHookWidget extends Component
         $effective = (array) Cache::remember($cacheKey, 600, function () use ($configured, $keywordsPath, $size, $inspector): array {
             $built = [];
 
-            if (is_file($keywordsPath) && (!is_int($size) || $size <= 1048576)) {
+            if (is_file($keywordsPath)) {
                 $raw = @file_get_contents($keywordsPath);
                 $keywordsData = (is_string($raw) && $raw !== '') ? (json_decode($raw, true) ?? []) : [];
                 unset($raw);

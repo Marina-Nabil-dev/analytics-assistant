@@ -52,7 +52,6 @@ final class QuestionSnapshotService
         $questionHash = hash('sha256', $canonicalSignature);
         $cacheKey = 'analytics_snapshot:' . $questionHash;
         $ttlSeconds = (int) config('analytics-assistant.cache_ttl_seconds', 3600);
-        $snapshotTable = (string) config('analytics-assistant.snapshot_table', 'analytics_question_snapshots');
 
         if (!$forceRefresh) {
             $cached = Cache::get($cacheKey);
@@ -117,6 +116,7 @@ final class QuestionSnapshotService
         $mergedPayload = array_merge($extraPayload, ['count_all' => $countAll]);
         $payloadJson = json_encode($mergedPayload, JSON_UNESCAPED_UNICODE);
 
+        $snapshotTable = (string) config('analytics-assistant.snapshot_table', 'analytics_question_snapshots');
         $upsertValues = [
             'normalized_question' => $normalized,
             'table_name' => $tableName,

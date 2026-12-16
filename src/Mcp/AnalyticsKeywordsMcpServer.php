@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Bolbol\AnalyticsAssistant\Mcp;
 
+use Bolbol\AnalyticsAssistant\Mcp\Resources\AnalyticsTranslationsAndKeywordsResource;
+use Bolbol\AnalyticsAssistant\Mcp\Tools\ApplyArabicTranslationsTool;
 use Bolbol\AnalyticsAssistant\Mcp\Tools\GenerateDatabaseKeywordsTool;
 
 /**
- * Laravel MCP 1.4 server definition for inspecting database schema + translations
- * and generating Arabic/English analytics keywords.
+ * Laravel MCP server definition exposing schema/keyword generation tools,
+ * translation application tool, and keywords/translations resource.
  */
 final class AnalyticsKeywordsMcpServer
 {
@@ -19,6 +21,17 @@ final class AnalyticsKeywordsMcpServer
     {
         return [
             GenerateDatabaseKeywordsTool::class,
+            ApplyArabicTranslationsTool::class,
+        ];
+    }
+
+    /**
+     * @return array<int, class-string>
+     */
+    public function resources(): array
+    {
+        return [
+            AnalyticsTranslationsAndKeywordsResource::class,
         ];
     }
 }
