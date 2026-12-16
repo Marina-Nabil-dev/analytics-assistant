@@ -2,7 +2,7 @@
 
 namespace Bolbol\AnalyticsAssistant\Services;
 
-use Bolbol\AnalyticsAssistant\Agents\AnalyticsIntentAgent;
+use Bolbol\AnalyticsAssistant\Contracts\IntentParserDriver;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -13,37 +13,23 @@ class QueryResolverEngine
 
     private const ALLOWED_WINDOWS = ['today', 'this_week', 'last_7_days', 'last_30_days', 'all'];
 
+    public function __construct(
+        private readonly IntentParserDriver $driver
+    ) {}
+
     /**
      * @param  array<string, array<string, mixed>>  $inspectedTables
      * @return array<string, mixed>
      */
     public function resolve(string $question, array $inspectedTables): array
     {
-        $normalizedKey = 'analytics_assistant:intent:' . sha1(mb_strtolower(trim($question)) . ':' . md5(json_encode(array_keys($inspectedTables))));
+        $normalizedKey = 'analytics_assistant:intent:' . sha1(mb_strtolower(trim($question)) . ':' . md5((string) json_encode(array_keys($inspectedTables))));
         $intentTtl = (int) config('analytics-assistant.intent_cache_ttl_minutes', 43200);
 
         $intent = Cache::remember($normalizedKey, now()->addMinutes($intentTtl), function () use ($question, $inspectedTables) {
             $manifest = $this->buildCompactManifest($inspectedTables);
 
-            $provider = config('analytics-assistant.ai.provider');
-            $model = config('analytics-assistant.ai.model');
-            $failover = config('analytics-assistant.ai.failover_providers', []);
-            $timeout = (int) config('analytics-assistant.ai.timeout', 20);
-
-            $agent = new AnalyticsIntentAgent($manifest);
-
-            $promptProviders = ! empty($failover)
-                ? array_values(array_filter(array_merge([$provider], $failover)))
-                : $provider;
-
-            $response = $agent->prompt(
-                prompt: $question,
-                provider: $promptProviders,
-                model: $model,
-                timeout: $timeout,
-            );
-
-            return $response->toArray();
+            return $this->driver->parse($question, $manifest);
         });
 
         $status = $intent['status'] ?? 'out_of_scope';

@@ -1,12 +1,16 @@
 {
   "name": "bolbol/analytics-assistant",
-  "description": "Zero-hallucination bilingual (Arabic & English) analytics assistant for Laravel powered by the Laravel AI SDK.",
+  "description": "Zero-hallucination bilingual (Arabic & English) analytics assistant for Laravel 11, 12, and 13 with dual Laravel AI SDK & HTTP structured-output drivers.",
   "type": "library",
   "license": "MIT",
   "require": {
     "php": "^8.2|^8.3|^8.4",
-    "illuminate/support": "^11.0|^12.0|^13.0",
-    "laravel/ai": "^1.0"
+    "illuminate/database": "^11.0|^12.0|^13.0",
+    "illuminate/http": "^11.0|^12.0|^13.0",
+    "illuminate/support": "^11.0|^12.0|^13.0"
+  },
+  "suggest": {
+    "laravel/ai": "Install ^1.0 on Laravel 12/13 to use the native Laravel AI SDK Agent driver."
   },
   "require-dev": {
     "pestphp/pest": "^3.0|^4.0",
@@ -28,5 +32,7 @@
         "Bolbol\\AnalyticsAssistant\\AnalyticsAssistantServiceProvider"
       ]
     }
-  }
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
 }

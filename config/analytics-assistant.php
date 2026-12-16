@@ -3,17 +3,23 @@
 return [
     /*
     |--------------------------------------------------------------------------
-    | Laravel AI SDK Settings
+    | AI Intent Parser Driver
     |--------------------------------------------------------------------------
     |
-    | Configure the AI provider, model, and optional failover chain passed
-    | through to Laravel AI SDK agents. Leave null to inherit host app defaults
-    | from config/ai.php.
+    | Supported drivers:
+    | - "auto": Uses Laravel AI SDK (laravel/ai) when installed (Laravel 12/13),
+    |           and automatically falls back to the built-in Laravel Http
+    |           structured-output driver on Laravel 11.
+    | - "laravel-ai": Force Laravel AI SDK Agent driver.
+    | - "http": Force built-in HTTP driver (works on Laravel 11, 12, 13).
     |
     */
     'ai' => [
-        'provider' => env('ANALYTICS_ASSISTANT_AI_PROVIDER', null),
-        'model' => env('ANALYTICS_ASSISTANT_AI_MODEL', null),
+        'driver' => env('ANALYTICS_ASSISTANT_AI_DRIVER', 'auto'),
+        'provider' => env('ANALYTICS_ASSISTANT_AI_PROVIDER', 'gemini'),
+        'model' => env('ANALYTICS_ASSISTANT_AI_MODEL', 'gemini-2.5-flash'),
+        'api_key' => env('ANALYTICS_ASSISTANT_AI_API_KEY', env('GEMINI_API_KEY', env('OPENAI_API_KEY'))),
+        'base_url' => env('ANALYTICS_ASSISTANT_AI_BASE_URL', null),
         'failover_providers' => array_filter(array_map(
             'trim',
             explode(',', (string) env('ANALYTICS_ASSISTANT_AI_FAILOVER', ''))

@@ -18,6 +18,11 @@ class AnalyticsIntentAgent implements Agent, HasStructuredOutput
 
     public function instructions(): Stringable|string
     {
+        return self::buildSystemPrompt($this->schemaManifestJson);
+    }
+
+    public static function buildSystemPrompt(string $schemaManifestJson): string
+    {
         return <<<PROMPT
 You are a deterministic query intent parser for a Laravel analytics assistant.
 Users may ask questions in English, Modern Standard Arabic, colloquial Egyptian Arabic (such as "كام", "النهارده", "عندي", "مستعمل", "كسر زيرو", "لسه متراجعتش"), mixed Arabic/English, or Arabizi.
@@ -34,7 +39,7 @@ Strict safety rules:
 - Allowed operators in "conditions": "=", "!=", ">", ">=", "<", "<=".
 
 Schema Manifest:
-{$this->schemaManifestJson}
+{$schemaManifestJson}
 PROMPT;
     }
 
