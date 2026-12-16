@@ -353,13 +353,19 @@ final class AnalyticsHookWidget extends Component
                     $scopes[(string) $scopeName] = null;
                 }
 
+                $columnsList = is_array($meta['columns'] ?? null)
+                    ? array_keys($meta['columns'])
+                    : [];
+
                 $effective[(string) $tbl] = [
                     'model' => (string) $meta['model'],
                     'label_ar' => $meta['label_ar'] ?? null,
                     'label_en' => $meta['label_en'] ?? null,
                     'date_column' => (string) ($meta['date_column'] ?? 'created_at'),
+                    'columns' => $columnsList,
+                    'column_keywords' => $meta['columns'] ?? [],
                     'scopes' => $scopes,
-                    'relations' => [],
+                    'relations' => $meta['relations'] ?? [],
                     'extra_wheres' => [],
                     'keywords' => (array) ($meta['keywords'] ?? []),
                     'scope_keywords' => $meta['scopes'] ?? [],

@@ -401,12 +401,41 @@ final class QueryResolverEngine
 
         $hasScope = static fn (string $needle): bool => in_array($needle, $alreadyMatchedScopes, true);
 
-        $conditionCol = $this->pickColumn($columns, ['condition', 'product_condition', 'item_condition', 'type', 'state']);
+        $conditionCol = $this->pickColumn($columns, [
+            'condition',
+            'product_condition',
+            'item_condition',
+            'usage_type',
+            'usage_status',
+            'is_used',
+            'used',
+            'type',
+            'state',
+        ]);
+
+        if ($conditionCol === null) {
+            foreach ($columns as $col) {
+                $colLower = strtolower((string) $col);
+                if (str_contains($colLower, 'condition') || str_contains($colLower, 'used') || str_contains($colLower, 'usage')) {
+                    $conditionCol = (string) $col;
+                    break;
+                }
+            }
+        }
+
         if ($conditionCol !== null && !$hasScope('used') && !$hasScope('new')) {
             if ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['used', 'مستعمل', 'مستعملة', 'مستعمله', 'مستخدم'])) {
-                $filters[$conditionCol] = 'used';
+                if (in_array(strtolower($conditionCol), ['is_used', 'used'], true)) {
+                    $filters[$conditionCol] = 1;
+                } else {
+                    $filters[$conditionCol] = ['used', 'مستعمل', 'مستعملة', 'مستعمله'];
+                }
             } elseif ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['new', 'جديد', 'جديدة', 'جديده', 'زيرو'])) {
-                $filters[$conditionCol] = 'new';
+                if (in_array(strtolower($conditionCol), ['is_new', 'new'], true)) {
+                    $filters[$conditionCol] = 1;
+                } else {
+                    $filters[$conditionCol] = ['new', 'جديد', 'جديدة', 'جديده'];
+                }
             }
         }
 

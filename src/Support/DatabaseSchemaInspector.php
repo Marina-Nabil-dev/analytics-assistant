@@ -13,6 +13,7 @@ final class DatabaseSchemaInspector
 {
     public function __construct(
         private readonly ModelScopeRelationInspector $modelInspector,
+        private readonly ?ExternalCodeSymbolInspector $externalInspector = null,
     ) {}
 
     /**
@@ -78,6 +79,29 @@ final class DatabaseSchemaInspector
         } catch (Throwable) {
             // Keep model-inspected tables if DB schema inspection is unavailable
         }
+
+
+        $extInspector = $this->externalInspector ?? new ExternalCodeSymbolInspector();
+        $scanDirs = array_values(array_unique(array_filter([
+            $modelsDir,
+            function_exists('app_path') ? app_path() : null,
+        ])));
+        $externalSymbols = $extInspector->scanDirectories($scanDirs);
+
+        foreach ($result as $tbl => &$tblInfo) {
+            if (!is_array($tblInfo)) {
+                continue;
+            }
+            $tblInfo['scopes'] = array_merge(
+                $externalSymbols['scopes'] ?? [],
+                (array) ($tblInfo['scopes'] ?? [])
+            );
+            $tblInfo['relations'] = array_merge(
+                $externalSymbols['relations'] ?? [],
+                (array) ($tblInfo['relations'] ?? [])
+            );
+        }
+        unset($tblInfo);
 
         return $result;
     }
