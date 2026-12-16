@@ -516,11 +516,17 @@ PROMPT;
                 $found[] = $arMap[$cand];
             }
             foreach ($arMap as $tKey => $tVal) {
-                if ($tVal === '') {
+                $tKeyStr = (string) $tKey;
+                $tValStr = trim((string) $tVal);
+                if ($tKeyStr === '' || $tValStr === '') {
                     continue;
                 }
-                if ($tKey === $cand || str_ends_with($tKey, '.' . $cand) || str_starts_with($tKey, $cand . '.')) {
-                    $found[] = $tVal;
+                if (
+                    $tKeyStr === $cand
+                    || str_ends_with($tKeyStr, '.' . $cand)
+                    || str_starts_with($tKeyStr, $cand . '.')
+                ) {
+                    $found[] = $tValStr;
                 }
             }
         }
@@ -546,7 +552,7 @@ PROMPT;
         $words = preg_split('/\s+/u', $clean) ?: [];
         $defWords = [];
         foreach ($words as $w) {
-            if (mb_strlen($w, 'UTF-8') >= 2 && !str_starts_with($w, 'ال')) {
+            if (mb_strlen($w, 'UTF-8') >= 2 && !str_starts_with((string) $w, 'ال')) {
                 $defWords[] = 'ال' . $w;
             } else {
                 $defWords[] = $w;
@@ -583,7 +589,7 @@ PROMPT;
         ];
 
         foreach ($words as $w) {
-            $wNoAl = str_starts_with($w, 'ال') ? mb_substr($w, 2, null, 'UTF-8') : $w;
+            $wNoAl = str_starts_with((string) $w, 'ال') ? mb_substr($w, 2, null, 'UTF-8') : $w;
             if (isset($pluralMap[$w])) {
                 $variants = array_merge($variants, $pluralMap[$w]);
             }
