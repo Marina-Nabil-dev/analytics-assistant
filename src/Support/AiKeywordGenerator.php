@@ -138,6 +138,7 @@ final class AiKeywordGenerator
                     $labelEn,
                 ],
                 $fallbackAr['keywords'],
+                $this->expandArabicVariants($labelAr),
                 $langMatches,
                 (array) ($aiEntry['keywords'] ?? [])
             ))));
@@ -525,5 +526,72 @@ PROMPT;
         }
 
         return array_values(array_unique(array_slice($found, 0, 8)));
+    }
+
+    /**
+     * Expands an Arabic noun/phrase into common Arabic/Egyptian variants (singular, plural, definite al-).
+     *
+     * @return array<int, string>
+     */
+    private function expandArabicVariants(string $term): array
+    {
+        $clean = trim($term);
+        if ($clean === '') {
+            return [];
+        }
+
+        $variants = [$clean];
+
+        // Add definite "ال" if not already present on words
+        $words = preg_split('/\s+/u', $clean) ?: [];
+        $defWords = [];
+        foreach ($words as $w) {
+            if (mb_strlen($w, 'UTF-8') >= 2 && !str_starts_with($w, 'ال')) {
+                $defWords[] = 'ال' . $w;
+            } else {
+                $defWords[] = $w;
+            }
+        }
+        $defPhrase = trim(implode(' ', $defWords));
+        if ($defPhrase !== '' && $defPhrase !== $clean) {
+            $variants[] = $defPhrase;
+        }
+
+        // Common plural <-> singular Arabic patterns
+        $pluralMap = [
+            'منتج' => ['منتجات', 'المنتج', 'المنتجات', 'سلعة', 'سلع', 'السلع'],
+            'منتجات' => ['منتج', 'المنتج', 'المنتجات', 'سلعة', 'سلع'],
+            'تاجر' => ['تجار', 'التاجر', 'التجار', 'معرض', 'معارض', 'المعارض'],
+            'تجار' => ['تاجر', 'التاجر', 'التجار', 'معرض', 'معارض'],
+            'اعلان' => ['إعلان', 'اعلانات', 'إعلانات', 'الإعلانات'],
+            'إعلان' => ['اعلان', 'اعلانات', 'إعلانات', 'الإعلانات'],
+            'إعلانات' => ['اعلان', 'إعلان', 'اعلانات', 'الإعلانات'],
+            'طلب' => ['طلبات', 'الطلب', 'الطلبات', 'اوردر', 'اوردرات', 'أوردر', 'أوردرات'],
+            'طلبات' => ['طلب', 'الطلب', 'الطلبات', 'اوردر', 'اوردرات'],
+            'مستخدم' => ['مستخدمين', 'المستخدم', 'المستخدمين', 'عضو', 'اعضاء', 'أعضاء'],
+            'عميل' => ['عملاء', 'العميل', 'العملاء', 'زبون', 'زباين', 'زبائن'],
+            'سيارة' => ['سيارات', 'السيارة', 'السيارات', 'عربية', 'عربيات', 'العربية', 'العربيات'],
+            'سيارات' => ['سيارة', 'السيارة', 'السيارات', 'عربية', 'عربيات'],
+            'قسم' => ['اقسام', 'أقسام', 'الأقسام', 'تصنيف', 'تصنيفات', 'التصنيفات'],
+            'ماركة' => ['ماركات', 'الماركة', 'الماركات', 'براند', 'براندات', 'البراندات'],
+            'مناقصة' => ['مناقصات', 'المناقصة', 'المناقصات'],
+            'فاتورة' => ['فواتير', 'الفاتورة', 'الفواتير'],
+            'دفعة' => ['دفعات', 'مدفوعات', 'المدفوعات'],
+            'تقييم' => ['تقييمات', 'التقييمات'],
+            'اشعار' => ['إشعار', 'اشعارات', 'إشعارات', 'الإشعارات'],
+            'إشعار' => ['اشعار', 'اشعارات', 'إشعارات', 'الإشعارات'],
+        ];
+
+        foreach ($words as $w) {
+            $wNoAl = str_starts_with($w, 'ال') ? mb_substr($w, 2, null, 'UTF-8') : $w;
+            if (isset($pluralMap[$w])) {
+                $variants = array_merge($variants, $pluralMap[$w]);
+            }
+            if (isset($pluralMap[$wNoAl])) {
+                $variants = array_merge($variants, $pluralMap[$wNoAl]);
+            }
+        }
+
+        return array_values(array_unique(array_filter($variants)));
     }
 }

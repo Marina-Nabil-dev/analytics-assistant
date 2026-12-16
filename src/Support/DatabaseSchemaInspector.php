@@ -25,65 +25,40 @@ final class DatabaseSchemaInspector
     {
         $byModel = $this->modelInspector->inspect($modelsDir, $configuredTables);
 
-        $tableToModel = [];
+        $result = [];
         foreach ($byModel as $tbl => $info) {
-            $tableToModel[(string) $tbl] = $info;
+            $result[(string) $tbl] = is_array($info) ? $info : [];
         }
 
-        $ignoredTables = [
-            'migrations',
-            'password_reset_tokens',
-            'password_resets',
-            'sessions',
-            'cache',
-            'cache_locks',
-            'jobs',
-            'job_batches',
-            'failed_jobs',
-            'personal_access_tokens',
-            (string) config('analytics-assistant.snapshot_table', 'analytics_question_snapshots'),
-        ];
-
-        $result = $tableToModel;
+        $ignoredTables = array_map(
+            static fn (string $t): string => strtolower(trim($t)),
+            [
+                'migrations',
+                'password_reset_tokens',
+                'password_resets',
+                'sessions',
+                'cache',
+                'cache_locks',
+                'jobs',
+                'job_batches',
+                'failed_jobs',
+                'personal_access_tokens',
+                (string) config('analytics-assistant.snapshot_table', 'analytics_question_snapshots'),
+            ]
+        );
 
         try {
             $dbTables = Schema::getTables();
             foreach ($dbTables as $dbTable) {
-                $name = is_array($dbTable)
-                    ? (string) ($dbTable['name'] ?? '')
-                    : (string) ($dbTable->name ?? '');
-
-                if ($name === '' || in_array(strtolower($name), array_map('strtolower', $ignoredTables), true)) {
+                $name = $this->extractName($dbTable);
+                if ($name === '' || in_array(strtolower($name), $ignoredTables, true)) {
                     continue;
                 }
 
-                $columns = [];
-                try {
-                    foreach (Schema::getColumns($name) as $col) {
-                        $colName = is_array($col) ? (string) ($col['name'] ?? '') : (string) ($col->name ?? '');
-                        if ($colName !== '') {
-                            $columns[] = $colName;
-                        }
-                    }
-                } catch (Throwable) {
-                    $columns = [];
-                }
-
-                $foreignKeys = [];
-                try {
-                    foreach (Schema::getForeignKeys($name) as $fk) {
-                        $fkArr = is_array($fk) ? $fk : (array) $fk;
-                        $foreignKeys[] = [
-                            'columns' => $fkArr['columns'] ?? [],
-                            'foreign_table' => $fkArr['foreign_table'] ?? null,
-                            'foreign_columns' => $fkArr['foreign_columns'] ?? [],
-                        ];
-                    }
-                } catch (Throwable) {
-                    $foreignKeys = [];
-                }
-
+                $columns = $this->inspectColumns($name);
+                $foreignKeys = $this->inspectForeignKeys($name);
                 $dateColumn = $this->detectDateColumn($columns);
+
                 $existing = $result[$name] ?? [];
                 $mergedCols = array_values(array_unique(array_merge(
                     (array) ($existing['columns'] ?? []),
@@ -101,10 +76,63 @@ final class DatabaseSchemaInspector
                 ];
             }
         } catch (Throwable) {
-            // If DB inspection fails in an offline/unconfigured environment, keep model-inspected tables
+            // Keep model-inspected tables if DB schema inspection is unavailable
         }
 
         return $result;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function inspectColumns(string $tableName): array
+    {
+        $columns = [];
+        try {
+            foreach (Schema::getColumns($tableName) as $col) {
+                $colName = $this->extractName($col);
+                if ($colName !== '') {
+                    $columns[] = $colName;
+                }
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return array_values(array_unique($columns));
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function inspectForeignKeys(string $tableName): array
+    {
+        $foreignKeys = [];
+        try {
+            foreach (Schema::getForeignKeys($tableName) as $fk) {
+                $fkArr = is_array($fk) ? $fk : (array) $fk;
+                $foreignKeys[] = [
+                    'columns' => $fkArr['columns'] ?? [],
+                    'foreign_table' => $fkArr['foreign_table'] ?? null,
+                    'foreign_columns' => $fkArr['foreign_columns'] ?? [],
+                ];
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return $foreignKeys;
+    }
+
+    private function extractName(mixed $item): string
+    {
+        if (is_array($item)) {
+            return trim((string) ($item['name'] ?? ''));
+        }
+        if (is_object($item)) {
+            return trim((string) ($item->name ?? ''));
+        }
+        return '';
     }
 
     /**
@@ -130,9 +158,13 @@ final class DatabaseSchemaInspector
     private function guessModelClass(string $modelsDir, string $tableName): ?string
     {
         $studlySingular = Str::studly(Str::singular($tableName));
+        if ($studlySingular === '') {
+            return null;
+        }
+
         $candidates = [
-            'App\Models\' . $studlySingular,
-            'App\' . $studlySingular,
+            'App\\Models\\' . $studlySingular,
+            'App\\' . $studlySingular,
         ];
 
         foreach ($candidates as $cls) {
@@ -141,10 +173,13 @@ final class DatabaseSchemaInspector
             }
         }
 
-        if (is_dir($modelsDir)) {
+        if ($modelsDir !== '' && is_dir($modelsDir)) {
             $file = rtrim($modelsDir, '/\\') . DIRECTORY_SEPARATOR . $studlySingular . '.php';
             if (is_file($file)) {
-                return 'App\Models\' . $studlySingular;
+                $candidate = 'App\\Models\\' . $studlySingular;
+                if (class_exists($candidate)) {
+                    return $candidate;
+                }
             }
         }
 
