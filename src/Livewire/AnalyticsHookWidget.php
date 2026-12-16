@@ -9,6 +9,7 @@ use Bolbol\AnalyticsAssistant\Support\ModelScopeRelationInspector;
 use Bolbol\AnalyticsAssistant\Support\QueryResolverEngine;
 use Bolbol\AnalyticsAssistant\Support\QuestionSnapshotService;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
 
@@ -319,14 +320,31 @@ final class AnalyticsHookWidget extends Component
         }
 
         $keywordsPath = (string) config('analytics-assistant.keywords_path', storage_path('app/analytics-assistant/keywords.json'));
-        if (is_file($keywordsPath)) {
-            $decoded = json_decode(file_get_contents($keywordsPath) ?: '', true);
+        if (!is_file($keywordsPath)) {
+            return [];
+        }
+
+        $size = @filesize($keywordsPath);
+        $mtime = @filemtime($keywordsPath) ?: 0;
+        if (is_int($size) && $size > 1048576) {
+            // Avoid loading multi-megabyte keywords.json into PHP memory during web/Livewire requests
+            return [];
+        }
+
+        $cacheKey = 'analytics_hook_tables:' . md5($keywordsPath . '|' . $mtime . '|' . (string) $size);
+
+        return (array) Cache::remember($cacheKey, 600, static function () use ($keywordsPath): array {
+            $raw = @file_get_contents($keywordsPath);
+            if (!is_string($raw) || $raw === '') {
+                return [];
+            }
+            $decoded = json_decode($raw, true);
+            unset($raw);
             if (is_array($decoded) && isset($decoded['tables']) && is_array($decoded['tables']) && $decoded['tables'] !== []) {
                 return array_keys($decoded['tables']);
             }
-        }
-
-        return [];
+            return [];
+        });
     }
 
     /**
@@ -335,64 +353,74 @@ final class AnalyticsHookWidget extends Component
     private function buildEffectiveTablesConfig(ModelScopeRelationInspector $inspector): array
     {
         $configured = (array) config('analytics-assistant.tables', []);
-        $effective = [];
-
         $keywordsPath = (string) config('analytics-assistant.keywords_path', storage_path('app/analytics-assistant/keywords.json'));
-        $keywordsData = is_file($keywordsPath)
-            ? (json_decode(file_get_contents($keywordsPath) ?: '', true) ?? [])
-            : [];
+        $size = is_file($keywordsPath) ? (@filesize($keywordsPath) ?: 0) : 0;
+        $mtime = is_file($keywordsPath) ? (@filemtime($keywordsPath) ?: 0) : 0;
+        $cacheKey = 'analytics_hook_effective_cfg:' . md5($keywordsPath . '|' . $mtime . '|' . (string) $size . '|' . serialize(array_keys($configured)));
 
-        if (isset($keywordsData['tables']) && is_array($keywordsData['tables'])) {
-            foreach ($keywordsData['tables'] as $tbl => $meta) {
-                if (!is_array($meta) || empty($meta['model'])) {
-                    continue;
+        $effective = (array) Cache::remember($cacheKey, 600, function () use ($configured, $keywordsPath, $size, $inspector): array {
+            $built = [];
+
+            if (is_file($keywordsPath) && (!is_int($size) || $size <= 1048576)) {
+                $raw = @file_get_contents($keywordsPath);
+                $keywordsData = (is_string($raw) && $raw !== '') ? (json_decode($raw, true) ?? []) : [];
+                unset($raw);
+
+                if (isset($keywordsData['tables']) && is_array($keywordsData['tables'])) {
+                    foreach ($keywordsData['tables'] as $tbl => $meta) {
+                        if (!is_array($meta) || empty($meta['model'])) {
+                            continue;
+                        }
+
+                        $scopes = [];
+                        foreach ((array) ($meta['scopes'] ?? []) as $scopeName => $scopeInfo) {
+                            $scopes[(string) $scopeName] = null;
+                        }
+
+                        $columnsList = is_array($meta['columns'] ?? null)
+                            ? array_keys($meta['columns'])
+                            : [];
+
+                        $built[(string) $tbl] = [
+                            'model' => (string) $meta['model'],
+                            'label_ar' => $meta['label_ar'] ?? null,
+                            'label_en' => $meta['label_en'] ?? null,
+                            'date_column' => (string) ($meta['date_column'] ?? 'created_at'),
+                            'columns' => $columnsList,
+                            'scopes' => $scopes,
+                            'relations' => $meta['relations'] ?? [],
+                            'extra_wheres' => [],
+                            'keywords' => array_slice((array) ($meta['keywords'] ?? []), 0, 50),
+                            'scope_keywords' => $meta['scopes'] ?? [],
+                        ];
+                    }
                 }
-
-                $scopes = [];
-                foreach ((array) ($meta['scopes'] ?? []) as $scopeName => $scopeInfo) {
-                    $scopes[(string) $scopeName] = null;
-                }
-
-                $columnsList = is_array($meta['columns'] ?? null)
-                    ? array_keys($meta['columns'])
-                    : [];
-
-                $effective[(string) $tbl] = [
-                    'model' => (string) $meta['model'],
-                    'label_ar' => $meta['label_ar'] ?? null,
-                    'label_en' => $meta['label_en'] ?? null,
-                    'date_column' => (string) ($meta['date_column'] ?? 'created_at'),
-                    'columns' => $columnsList,
-                    'column_keywords' => $meta['columns'] ?? [],
-                    'scopes' => $scopes,
-                    'relations' => $meta['relations'] ?? [],
-                    'extra_wheres' => [],
-                    'keywords' => (array) ($meta['keywords'] ?? []),
-                    'scope_keywords' => $meta['scopes'] ?? [],
-                ];
+                unset($keywordsData);
             }
-        }
 
-        if ($effective === []) {
-            $modelsDir = (string) config('analytics-assistant.models_directory', app_path('Models'));
-            $inspected = $inspector->inspect($modelsDir, $configured);
-            foreach ($inspected as $tbl => $info) {
-                $scopes = [];
-                foreach ((array) ($info['scopes'] ?? []) as $scopeName => $scopeInfo) {
-                    $scopes[(string) $scopeName] = null;
+            if ($built === []) {
+                $modelsDir = (string) config('analytics-assistant.models_directory', app_path('Models'));
+                $inspected = $inspector->inspect($modelsDir, $configured);
+                foreach ($inspected as $tbl => $info) {
+                    $scopes = [];
+                    foreach ((array) ($info['scopes'] ?? []) as $scopeName => $scopeInfo) {
+                        $scopes[(string) $scopeName] = null;
+                    }
+
+                    $built[(string) $tbl] = [
+                        'model' => (string) $info['model'],
+                        'date_column' => (string) ($info['date_column'] ?? 'created_at'),
+                        'scopes' => $scopes,
+                        'relations' => [],
+                        'extra_wheres' => [],
+                        'keywords' => [$tbl, str_replace('_', ' ', (string) $tbl)],
+                        'scope_keywords' => [],
+                    ];
                 }
-
-                $effective[(string) $tbl] = [
-                    'model' => (string) $info['model'],
-                    'date_column' => (string) ($info['date_column'] ?? 'created_at'),
-                    'scopes' => $scopes,
-                    'relations' => [],
-                    'extra_wheres' => [],
-                    'keywords' => [$tbl, str_replace('_', ' ', (string) $tbl)],
-                    'scope_keywords' => [],
-                ];
             }
-        }
+
+            return $built;
+        });
 
         foreach ($configured as $tbl => $cfg) {
             if (!is_array($cfg) || empty($cfg['model'])) {
