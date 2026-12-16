@@ -281,6 +281,12 @@ final class AnalyticsHookWidget extends Component
      */
     private function entityLabel(string $tableName, array $cfg, bool $isArabic, bool $plural): string
     {
+        if ($isArabic && !empty($cfg['label_ar'])) {
+            return (string) $cfg['label_ar'];
+        }
+        if (!$isArabic && !empty($cfg['label_en'])) {
+            return (string) $cfg['label_en'];
+        }
         if (!empty($cfg['label'])) {
             return (string) $cfg['label'];
         }
@@ -348,6 +354,8 @@ final class AnalyticsHookWidget extends Component
 
                 $effective[(string) $tbl] = [
                     'model' => (string) $meta['model'],
+                    'label_ar' => $meta['label_ar'] ?? null,
+                    'label_en' => $meta['label_en'] ?? null,
                     'date_column' => (string) ($meta['date_column'] ?? 'created_at'),
                     'scopes' => $scopes,
                     'relations' => [],
@@ -438,6 +446,12 @@ final class AnalyticsHookWidget extends Component
      */
     private function humanizeTableLabel(string $tableName, array $cfg, bool $isArabic): string
     {
+        if ($isArabic && !empty($cfg['label_ar'])) {
+            return (string) $cfg['label_ar'];
+        }
+        if (!$isArabic && !empty($cfg['label_en'])) {
+            return (string) $cfg['label_en'];
+        }
         if (!empty($cfg['label'])) {
             return (string) $cfg['label'];
         }

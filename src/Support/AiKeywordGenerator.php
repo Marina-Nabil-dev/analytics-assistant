@@ -12,7 +12,7 @@ final class AiKeywordGenerator
 {
     /**
      * Generates a structured keywords JSON payload from inspected project schemas/scopes/relations,
-     * including both English and Arabic search keywords for each table, scope, relation, and column.
+     * guaranteeing Arabic translations/labels and search keywords for every model/table.
      *
      * @param array<string, array<string, mixed>> $inspectedTables
      * @return array<string, mixed>
@@ -27,10 +27,14 @@ final class AiKeywordGenerator
         $model = (string) ($aiConfig['model'] ?? 'gemini-2.5-flash');
         $timeout = (int) ($aiConfig['timeout'] ?? 30);
 
+        $translations = $this->loadProjectTranslations();
+        $aiTables = [];
+        $usedAi = false;
+
         if ($enabled && $apiKey !== '') {
             try {
-                $prompt = $this->buildPrompt($inspectedTables);
-                $systemInstruction = 'You are a Laravel analytics configuration assistant. Return strictly valid JSON mapping tables, scopes, relations, and columns to both English and natural Egyptian/Modern Standard Arabic search keywords.';
+                $prompt = $this->buildPrompt($inspectedTables, $translations);
+                $systemInstruction = 'You are a Laravel analytics assistant. Return strictly valid JSON with Arabic translations (label_ar, label_en) and rich Arabic + English search keywords for every model/table, scope, relation, and column.';
                 $rawContent = '';
 
                 if ($driver === 'gemini' || str_contains($endpoint, 'generativelanguage.googleapis.com')) {
@@ -86,176 +90,109 @@ final class AiKeywordGenerator
                 if ($rawContent !== '') {
                     $decoded = json_decode($rawContent, true);
                     if (is_array($decoded) && isset($decoded['tables']) && is_array($decoded['tables'])) {
-                        foreach ($decoded['tables'] as $tblName => &$tblData) {
-                            if (!is_array($tblData)) {
-                                continue;
-                            }
-                            $existingKw = (array) ($tblData['keywords'] ?? []);
-                            $autoArKw = $this->arabicKeywordsForTable((string) $tblName);
-                            $tblData['keywords'] = array_values(array_unique(array_merge($existingKw, $autoArKw)));
-                        }
-                        unset($tblData);
-
-                        $decoded['generated_by'] = $driver;
-                        $decoded['generated_at'] = now()->toIso8601String();
-                        return $decoded;
+                        $aiTables = $decoded['tables'];
+                        $usedAi = true;
                     }
                 }
             } catch (Throwable) {
-                // Fall back to deterministic bilingual keyword generation
+                $usedAi = false;
             }
         }
 
-        return $this->buildFallbackKeywords($inspectedTables);
-    }
-
-    /**
-     * @param array<string, array<string, mixed>> $inspectedTables
-     */
-    private function buildPrompt(array $inspectedTables): string
-    {
-        $jsonContext = json_encode($inspectedTables, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
-
-        return <<<PROMPT
-Given the following inspected Laravel Eloquent models, tables, scopes, relations, and columns:
-{$jsonContext}
-
-Generate a JSON object with this structure:
-{
-  "tables": {
-    "<table_name>": {
-      "model": "<ModelClass>",
-      "date_column": "<date_column>",
-      "keywords": ["..."],
-      "scopes": {
-        "<scope_name>": {
-          "keywords": ["..."],
-          "parameters": []
-        }
-      },
-      "relations": {
-        "<relation_name>": {
-          "related_table": "<related_table>",
-          "keywords": ["..."]
-        }
-      },
-      "columns": {
-        "<column_name>": ["..."]
-      }
-    }
-  }
-}
-Important rules:
-- Include clear English AND Arabic keywords (singular, plural, and natural Arabic phrasing) for each table, scope, relation, and column.
-- Distinguish specific domain tables accurately in Arabic (for example, product ads / product promotions vs general ads, users, orders, cars/vehicles, categories, tenders, etc.).
-PROMPT;
-    }
-
-    /**
-     * Generates Arabic keywords for a given table/model name so users can query in Arabic
-     * even without an external AI response or when complementing AI output.
-     *
-     * @return array<int, string>
-     */
-    private function arabicKeywordsForTable(string $tableName): array
-    {
-        $lower = strtolower(trim($tableName));
-        $map = [
-            'ads' => ['اعلان', 'اعلانات', 'إعلان', 'إعلانات'],
-            'product_ads' => ['اعلان منتج', 'اعلانات منتجات', 'اعلان المنتجات', 'اعلانات المنتجات', 'إعلانات المنتجات', 'إعلان منتجات'],
-            'ad_products' => ['اعلان منتج', 'اعلانات منتجات', 'اعلان المنتجات', 'إعلانات المنتجات'],
-            'products' => ['منتج', 'منتجات', 'المنتجات'],
-            'orders' => ['طلب', 'طلبات', 'الطلبات', 'اوردر', 'اوردرات'],
-            'users' => ['مستخدم', 'مستخدمين', 'المستخدمين', 'عضو', 'اعضاء'],
-            'customers' => ['عميل', 'عملاء', 'العملاء'],
-            'dealers' => ['معرض', 'معارض', 'تاجر', 'تجار'],
-            'cars' => ['سيارة', 'سيارات', 'السيارات', 'عربية', 'عربيات'],
-            'vehicles' => ['مركبة', 'مركبات', 'سيارة', 'سيارات'],
-            'categories' => ['قسم', 'اقسام', 'تصنيف', 'تصنيفات'],
-            'tenders' => ['مناقصة', 'مناقصات', 'المناقصات'],
-            'invoices' => ['فاتورة', 'فواتير', 'الفواتير'],
-            'payments' => ['دفعة', 'دفعات', 'مدفوعات'],
-        ];
-
-        if (isset($map[$lower])) {
-            return $map[$lower];
-        }
-
-        if ((str_contains($lower, 'product') || str_contains($lower, 'item')) && (str_contains($lower, 'ad') || str_contains($lower, 'promo'))) {
-            return ['اعلان منتج', 'اعلانات منتجات', 'اعلان المنتجات', 'إعلانات المنتجات', 'إعلان منتجات'];
-        }
-
-        if ($lower === 'ads' || str_contains($lower, 'ad_') || str_contains($lower, '_ad')) {
-            return ['اعلان', 'اعلانات', 'إعلان', 'إعلانات'];
-        }
-
-        $clean = str_replace(['_', '-'], ' ', $lower);
-        return $clean !== '' ? [$clean] : [];
-    }
-
-    /**
-     * @param array<string, array<string, mixed>> $inspectedTables
-     * @return array<string, mixed>
-     */
-    private function buildFallbackKeywords(array $inspectedTables): array
-    {
         $tablesOutput = [];
 
         foreach ($inspectedTables as $tableName => $info) {
             $tableStr = (string) $tableName;
-            $humanTable = str_replace('_', ' ', $tableStr);
-            $tableKeywords = array_values(array_unique(array_merge(
+            $modelClass = (string) ($info['model'] ?? '');
+            $aiEntry = is_array($aiTables[$tableStr] ?? null) ? $aiTables[$tableStr] : [];
+
+            $fallbackAr = $this->arabicBundleForTable($tableStr, $modelClass);
+            $langMatches = $this->matchTranslationTerms($tableStr, $modelClass, $translations);
+
+            $labelAr = trim((string) ($aiEntry['label_ar'] ?? ''));
+            if ($labelAr === '' && $langMatches !== []) {
+                $labelAr = $langMatches[0];
+            }
+            if ($labelAr === '') {
+                $labelAr = $fallbackAr['label_ar'];
+            }
+
+            $labelEn = trim((string) ($aiEntry['label_en'] ?? ''));
+            if ($labelEn === '') {
+                $labelEn = $this->humanizeEnglish($tableStr, $modelClass);
+            }
+
+            $humanTable = str_replace(['_', '-'], ' ', $tableStr);
+            $modelShort = $modelClass !== '' ? class_basename($modelClass) : '';
+            $modelSpaced = $modelShort !== ''
+                ? strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', $modelShort) ?? $modelShort)
+                : '';
+
+            $mergedKeywords = array_values(array_unique(array_filter(array_merge(
                 [
                     $tableStr,
                     $humanTable,
                     Str::singular($tableStr),
+                    $modelSpaced,
+                    $labelAr,
+                    $labelEn,
                 ],
-                $this->arabicKeywordsForTable($tableStr)
-            )));
+                $fallbackAr['keywords'],
+                $langMatches,
+                (array) ($aiEntry['keywords'] ?? [])
+            ))));
 
             $scopesOutput = [];
+            $aiScopes = (array) ($aiEntry['scopes'] ?? []);
             foreach ((array) ($info['scopes'] ?? []) as $scopeName => $scopeMeta) {
-                $spaced = strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', (string) $scopeName) ?? (string) $scopeName);
-                $scopesOutput[$scopeName] = [
-                    'keywords' => array_values(array_unique([
-                        (string) $scopeName,
-                        $spaced,
-                        str_replace(' ', '_', $spaced),
-                    ])),
+                $scopeStr = (string) $scopeName;
+                $spaced = strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', $scopeStr) ?? $scopeStr);
+                $aiScopeKw = (array) ($aiScopes[$scopeStr]['keywords'] ?? []);
+                $scopesOutput[$scopeStr] = [
+                    'keywords' => array_values(array_unique(array_merge(
+                        [$scopeStr, $spaced, str_replace(' ', '_', $spaced)],
+                        $this->arabicKeywordsForScope($scopeStr),
+                        $aiScopeKw
+                    ))),
                     'parameters' => $scopeMeta['parameters'] ?? [],
                 ];
             }
 
             $relationsOutput = [];
+            $aiRelations = (array) ($aiEntry['relations'] ?? []);
             foreach ((array) ($info['relations'] ?? []) as $relName => $relMeta) {
-                $relSpaced = strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', (string) $relName) ?? (string) $relName);
+                $relStr = (string) $relName;
+                $relSpaced = strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', $relStr) ?? $relStr);
                 $relTable = (string) ($relMeta['related_table'] ?? '');
-                $relationsOutput[$relName] = [
+                $relAr = $relTable !== '' ? $this->arabicBundleForTable($relTable, (string) ($relMeta['related_model'] ?? ''))['keywords'] : [];
+                $aiRelKw = (array) ($aiRelations[$relStr]['keywords'] ?? []);
+                $relationsOutput[$relStr] = [
                     'related_table' => $relMeta['related_table'] ?? null,
                     'keywords' => array_values(array_unique(array_filter(array_merge(
-                        [
-                            (string) $relName,
-                            $relSpaced,
-                            $relTable,
-                        ],
-                        $relTable !== '' ? $this->arabicKeywordsForTable($relTable) : []
+                        [$relStr, $relSpaced, $relTable],
+                        $relAr,
+                        $aiRelKw
                     )))),
                 ];
             }
 
             $columnsOutput = [];
+            $aiCols = (array) ($aiEntry['columns'] ?? []);
             foreach ((array) ($info['columns'] ?? []) as $col) {
                 $colStr = (string) $col;
-                $columnsOutput[$colStr] = array_values(array_unique([
-                    $colStr,
-                    str_replace('_', ' ', $colStr),
-                ]));
+                $columnsOutput[$colStr] = array_values(array_unique(array_merge(
+                    [$colStr, str_replace('_', ' ', $colStr)],
+                    $this->arabicKeywordsForColumn($colStr),
+                    (array) ($aiCols[$colStr] ?? [])
+                )));
             }
 
-            $tablesOutput[$tableName] = [
+            $tablesOutput[$tableStr] = [
                 'model' => $info['model'] ?? null,
+                'label_ar' => $labelAr,
+                'label_en' => $labelEn,
                 'date_column' => $info['date_column'] ?? 'created_at',
-                'keywords' => $tableKeywords,
+                'keywords' => $mergedKeywords,
                 'scopes' => $scopesOutput,
                 'relations' => $relationsOutput,
                 'columns' => $columnsOutput,
@@ -263,9 +200,330 @@ PROMPT;
         }
 
         return [
-            'generated_by' => 'inspector_fallback',
+            'generated_by' => $usedAi ? $driver : 'inspector_ar_fallback',
             'generated_at' => now()->toIso8601String(),
             'tables' => $tablesOutput,
         ];
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $inspectedTables
+     * @param array<string, array<string, string>> $translations
+     */
+    private function buildPrompt(array $inspectedTables, array $translations = []): string
+    {
+        $jsonContext = json_encode($inspectedTables, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+        $arSample = array_slice($translations['ar'] ?? [], 0, 120, true);
+        $langContext = $arSample !== []
+            ? json_encode($arSample, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+            : '{}';
+
+        return <<<PROMPT
+Given the following inspected Laravel Eloquent models, tables, scopes, relations, and columns:
+{$jsonContext}
+
+And these existing Arabic translations from the project's lang files (ar.json / lang/ar/*.php):
+{$langContext}
+
+Prefer matching translations from the project's lang files first, and translate/suggest clear Arabic names and search keywords for EVERY table/model so nothing is left untranslated.
+
+Translate and suggest clear Arabic names and search keywords for EVERY table/model so nothing is left untranslated.
+Return strictly valid JSON with this structure:
+{
+  "tables": {
+    "<table_name>": {
+      "model": "<ModelClass>",
+      "label_ar": "الاسم العربي الواضح للجدول/الموديل (مثال: المنتجات، التجار، الإعلانات، الطلبات)",
+      "label_en": "Clear English Name",
+      "date_column": "<date_column>",
+      "keywords": ["كلمة عربية 1", "كلمة عربية 2", "english keyword"],
+      "scopes": {
+        "<scope_name>": {
+          "keywords": ["كلمة عربية للـ scope", "english keyword"],
+          "parameters": []
+        }
+      },
+      "relations": {
+        "<relation_name>": {
+          "related_table": "<related_table>",
+          "keywords": ["كلمة عربية للعلاقة", "english keyword"]
+        }
+      },
+      "columns": {
+        "<column_name>": ["كلمة عربية للعمود", "english keyword"]
+      }
+    }
+  }
+}
+PROMPT;
+    }
+
+    /**
+     * @return array{label_ar: string, keywords: array<int, string>}
+     */
+    private function arabicBundleForTable(string $tableName, string $modelClass = ''): array
+    {
+        $lower = strtolower(trim($tableName));
+        $dict = [
+            'products' => ['label_ar' => 'المنتجات', 'keywords' => ['منتج', 'منتجات', 'المنتج', 'المنتجات', 'سلعة', 'سلع']],
+            'product' => ['label_ar' => 'المنتجات', 'keywords' => ['منتج', 'منتجات', 'المنتج', 'المنتجات']],
+            'dealers' => ['label_ar' => 'التجار', 'keywords' => ['تاجر', 'التاجر', 'تجار', 'التجار', 'معرض', 'معارض', 'المعارض']],
+            'merchants' => ['label_ar' => 'التجار', 'keywords' => ['تاجر', 'التاجر', 'تجار', 'التجار']],
+            'vendors' => ['label_ar' => 'البائعين', 'keywords' => ['بائع', 'البائع', 'بائعين', 'البائعين', 'تاجر', 'تجار']],
+            'ads' => ['label_ar' => 'الإعلانات', 'keywords' => ['اعلان', 'إعلان', 'الإعلان', 'اعلانات', 'إعلانات', 'الإعلانات']],
+            'product_ads' => ['label_ar' => 'إعلانات المنتجات', 'keywords' => ['اعلان منتج', 'إعلان منتج', 'اعلانات منتجات', 'إعلانات منتجات', 'اعلان المنتجات', 'إعلانات المنتجات']],
+            'orders' => ['label_ar' => 'الطلبات', 'keywords' => ['طلب', 'الطلب', 'طلبات', 'الطلبات', 'اوردر', 'اوردرات']],
+            'users' => ['label_ar' => 'المستخدمين', 'keywords' => ['مستخدم', 'المستخدم', 'مستخدمين', 'المستخدمين', 'عضو', 'اعضاء']],
+            'customers' => ['label_ar' => 'العملاء', 'keywords' => ['عميل', 'العميل', 'عملاء', 'العملاء']],
+            'cars' => ['label_ar' => 'السيارات', 'keywords' => ['سيارة', 'السيارة', 'سيارات', 'السيارات', 'عربية', 'عربيات']],
+            'categories' => ['label_ar' => 'الأقسام', 'keywords' => ['قسم', 'القسم', 'اقسام', 'أقسام', 'الأقسام', 'تصنيف', 'تصنيفات']],
+            'tenders' => ['label_ar' => 'المناقصات', 'keywords' => ['مناقصة', 'مناقصات', 'المناقصات']],
+            'invoices' => ['label_ar' => 'الفواتير', 'keywords' => ['فاتورة', 'فواتير', 'الفواتير']],
+            'payments' => ['label_ar' => 'المدفوعات', 'keywords' => ['دفعة', 'دفعات', 'مدفوعات']],
+            'brands' => ['label_ar' => 'الماركات', 'keywords' => ['ماركة', 'الماركة', 'ماركات', 'الماركات', 'براند', 'براندات']],
+            'reviews' => ['label_ar' => 'التقييمات', 'keywords' => ['تقييم', 'تقييمات', 'التقييمات']],
+            'notifications' => ['label_ar' => 'الإشعارات', 'keywords' => ['اشعار', 'إشعار', 'اشعارات', 'إشعارات', 'الإشعارات']],
+        ];
+
+        if (isset($dict[$lower])) {
+            return $dict[$lower];
+        }
+
+        // Tokenize table / model words and translate part-by-part so any custom table gets an Arabic name
+        $sourceWords = $tableName !== ''
+            ? preg_split('/[_\-]+/', $lower) ?: []
+            : [];
+        if ($sourceWords === [] && $modelClass !== '') {
+            $base = class_basename($modelClass);
+            $spaced = strtolower(preg_replace('/([a-z])([A-Z])/', '$1 $2', $base) ?? $base);
+            $sourceWords = preg_split('/\s+/', $spaced) ?: [];
+        }
+
+        $wordMap = [
+            'product' => 'منتج',
+            'products' => 'منتجات',
+            'dealer' => 'تاجر',
+            'dealers' => 'تجار',
+            'merchant' => 'تاجر',
+            'merchants' => 'تجار',
+            'vendor' => 'بائع',
+            'vendors' => 'بائعين',
+            'ad' => 'إعلان',
+            'ads' => 'إعلانات',
+            'order' => 'طلب',
+            'orders' => 'طلبات',
+            'user' => 'مستخدم',
+            'users' => 'مستخدمين',
+            'customer' => 'عميل',
+            'customers' => 'عملاء',
+            'car' => 'سيارة',
+            'cars' => 'سيارات',
+            'category' => 'قسم',
+            'categories' => 'أقسام',
+            'brand' => 'ماركة',
+            'brands' => 'ماركات',
+            'tender' => 'مناقصة',
+            'tenders' => 'مناقصات',
+            'auction' => 'مزاد',
+            'auctions' => 'مزادات',
+            'bid' => 'مزايدة',
+            'bids' => 'مزايدات',
+            'item' => 'عنصر',
+            'items' => 'عناصر',
+            'role' => 'صلاحية',
+            'roles' => 'صلاحيات',
+            'permission' => 'إذن',
+            'permissions' => 'أذونات',
+            'setting' => 'إعداد',
+            'settings' => 'إعدادات',
+            'log' => 'سجل',
+            'logs' => 'سجلات',
+        ];
+
+        $translatedParts = [];
+        foreach ($sourceWords as $w) {
+            $wClean = trim((string) $w);
+            if ($wClean === '') {
+                continue;
+            }
+            if (isset($wordMap[$wClean])) {
+                $translatedParts[] = $wordMap[$wClean];
+            } elseif (isset($wordMap[Str::plural($wClean)])) {
+                $translatedParts[] = $wordMap[Str::plural($wClean)];
+            } else {
+                $translatedParts[] = $wClean;
+            }
+        }
+
+        $arPhrase = trim(implode(' ', $translatedParts));
+        if ($arPhrase === '') {
+            $arPhrase = $tableName;
+        }
+
+        return [
+            'label_ar' => $arPhrase,
+            'keywords' => array_values(array_unique([$arPhrase])),
+        ];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function arabicKeywordsForScope(string $scopeName): array
+    {
+        return match (strtolower($scopeName)) {
+            'published', 'publish' => ['منشور', 'منشورة', 'منشوره', 'منشوره'],
+            'active' => ['نشط', 'مفعل', 'فعال'],
+            'used' => ['مستعمل', 'مستعملة', 'مستعمله'],
+            'new' => ['جديد', 'جديدة', 'جديده'],
+            'featured' => ['مميز', 'مميزة', 'مميزه'],
+            'approved' => ['مقبول', 'معتمد', 'موافق عليه'],
+            'pending' => ['قيد الانتظار', 'معلق'],
+            default => [],
+        };
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function arabicKeywordsForColumn(string $col): array
+    {
+        return match (strtolower($col)) {
+            'status' => ['حالة', 'الحالة'],
+            'condition' => ['حالة', 'الحالة', 'مستعمل', 'جديد'],
+            'price' => ['سعر', 'السعر'],
+            'title', 'name' => ['اسم', 'الاسم', 'عنوان', 'العنوان'],
+            'created_at' => ['تاريخ الانشاء', 'تاريخ الإنشاء'],
+            default => [],
+        };
+    }
+
+    private function humanizeEnglish(string $tableName, string $modelClass): string
+    {
+        if ($tableName !== '') {
+            return ucwords(str_replace(['_', '-'], ' ', $tableName));
+        }
+        return $modelClass !== '' ? class_basename($modelClass) : 'Model';
+    }
+
+    /**
+     * Loads translation entries from project language files (`lang/ar.json`, `lang/en.json`,
+     * `resources/lang/ar.json`, `resources/lang/en.json`, and `lang/{locale}/*.php` / `resources/lang/{locale}/*.php`).
+     *
+     * @return array<string, array<string, string>>
+     */
+    private function loadProjectTranslations(): array
+    {
+        $arMap = [];
+        $enMap = [];
+
+        $candidateDirs = array_values(array_unique(array_filter([
+            function_exists('lang_path') ? lang_path() : null,
+            function_exists('base_path') ? base_path('lang') : null,
+            function_exists('resource_path') ? resource_path('lang') : null,
+            dirname(__DIR__, 2) . '/resources/lang',
+        ])));
+
+        foreach ($candidateDirs as $dir) {
+            if (!is_dir((string) $dir)) {
+                continue;
+            }
+
+            // JSON translation files: ar.json, en.json
+            foreach (['ar' => &$arMap, 'en' => &$enMap] as $locale => &$targetMap) {
+                $jsonFile = rtrim((string) $dir, '/') . '/' . $locale . '.json';
+                if (is_file($jsonFile)) {
+                    $decoded = json_decode(file_get_contents($jsonFile) ?: '', true);
+                    if (is_array($decoded)) {
+                        foreach ($decoded as $k => $v) {
+                            if (is_scalar($v)) {
+                                $targetMap[mb_strtolower(trim((string) $k), 'UTF-8')] = trim((string) $v);
+                            }
+                        }
+                    }
+                }
+
+                // PHP translation files under {dir}/{locale}/*.php
+                $localeDir = rtrim((string) $dir, '/') . '/' . $locale;
+                if (is_dir($localeDir)) {
+                    foreach (glob($localeDir . '/*.php') ?: [] as $phpFile) {
+                        $arr = @include $phpFile;
+                        if (is_array($arr)) {
+                            $this->flattenTranslations($arr, '', $targetMap);
+                        }
+                    }
+                }
+            }
+            unset($targetMap);
+        }
+
+        return [
+            'ar' => $arMap,
+            'en' => $enMap,
+        ];
+    }
+
+    /**
+     * @param array<mixed, mixed> $items
+     * @param array<string, string> $out
+     */
+    private function flattenTranslations(array $items, string $prefix, array &$out): void
+    {
+        foreach ($items as $k => $v) {
+            $key = $prefix !== '' ? $prefix . '.' . (string) $k : (string) $k;
+            if (is_array($v)) {
+                $this->flattenTranslations($v, $key, $out);
+            } elseif (is_scalar($v)) {
+                $cleanVal = trim((string) $v);
+                if ($cleanVal !== '') {
+                    $out[mb_strtolower($key, 'UTF-8')] = $cleanVal;
+                    $lastSegment = (string) Str::afterLast($key, '.');
+                    if ($lastSegment !== '') {
+                        $out[mb_strtolower($lastSegment, 'UTF-8')] = $cleanVal;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Finds matching Arabic translation from loaded lang files for a table/model name.
+     *
+     * @param array<string, array<string, string>> $translations
+     * @return array<int, string>
+     */
+    private function matchTranslationTerms(string $needle, string $modelClass, array $translations): array
+    {
+        $arMap = $translations['ar'] ?? [];
+        if ($arMap === []) {
+            return [];
+        }
+
+        $candidates = array_values(array_unique(array_filter([
+            mb_strtolower(trim($needle), 'UTF-8'),
+            mb_strtolower(Str::singular(trim($needle)), 'UTF-8'),
+            mb_strtolower(str_replace('_', ' ', trim($needle)), 'UTF-8'),
+            $modelClass !== '' ? mb_strtolower(class_basename($modelClass), 'UTF-8') : '',
+        ])));
+
+        $found = [];
+        foreach ($candidates as $cand) {
+            if ($cand === '') {
+                continue;
+            }
+            if (isset($arMap[$cand]) && $arMap[$cand] !== '') {
+                $found[] = $arMap[$cand];
+            }
+            foreach ($arMap as $tKey => $tVal) {
+                if ($tVal === '') {
+                    continue;
+                }
+                if ($tKey === $cand || str_ends_with($tKey, '.' . $cand) || str_starts_with($tKey, $cand . '.')) {
+                    $found[] = $tVal;
+                }
+            }
+        }
+
+        return array_values(array_unique(array_slice($found, 0, 8)));
     }
 }

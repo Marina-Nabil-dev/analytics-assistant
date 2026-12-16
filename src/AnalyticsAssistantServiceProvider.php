@@ -11,6 +11,9 @@ use Bolbol\AnalyticsAssistant\Normalizers\ArabicTextNormalizer;
 use Bolbol\AnalyticsAssistant\Support\AiKeywordGenerator;
 use Bolbol\AnalyticsAssistant\Support\GenericQueryApplier;
 use Bolbol\AnalyticsAssistant\Support\MetricKeyBuilder;
+use Bolbol\AnalyticsAssistant\Mcp\AnalyticsKeywordsMcpServer;
+use Bolbol\AnalyticsAssistant\Mcp\Tools\GenerateDatabaseKeywordsTool;
+use Bolbol\AnalyticsAssistant\Support\DatabaseSchemaInspector;
 use Bolbol\AnalyticsAssistant\Support\ModelScopeRelationInspector;
 use Bolbol\AnalyticsAssistant\Support\QueryResolverEngine;
 use Bolbol\AnalyticsAssistant\Support\QuestionSnapshotService;
@@ -29,6 +32,9 @@ final class AnalyticsAssistantServiceProvider extends ServiceProvider
         $this->app->singleton(MetricKeyBuilder::class);
         $this->app->singleton(GenericQueryApplier::class);
         $this->app->singleton(ModelScopeRelationInspector::class);
+        $this->app->singleton(DatabaseSchemaInspector::class);
+        $this->app->singleton(AnalyticsKeywordsMcpServer::class);
+        $this->app->singleton(GenerateDatabaseKeywordsTool::class);
         $this->app->singleton(AiKeywordGenerator::class);
         $this->app->singleton(QueryResolverEngine::class);
         $this->app->singleton(QuestionSnapshotService::class);
@@ -37,6 +43,15 @@ final class AnalyticsAssistantServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__ . '/../resources/views', 'analytics-assistant');
+
+        if (class_exists(\Laravel\Mcp\Server::class) && class_exists(\Laravel\Mcp\Facades\Mcp::class)) {
+            try {
+                \Laravel\Mcp\Facades\Mcp::local('analytics-keywords', AnalyticsKeywordsMcpServer::class);
+            } catch (\Throwable) {
+                // Skip if MCP routes/server registrar is not active in current context
+            }
+        }
+
 
         if (class_exists(Livewire::class)) {
             Livewire::component('analytics-assistant.hook', AnalyticsHookWidget::class);

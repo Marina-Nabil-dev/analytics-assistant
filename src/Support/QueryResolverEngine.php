@@ -18,8 +18,9 @@ final class QueryResolverEngine
     ) {}
 
     /**
-     * Breaks a question into tokens/keywords, resolves the target table/model,
-     * and maps remaining terms into scopes, relation filters, and column conditions.
+     * Breaks a question into tokens/keywords, resolves the primary counted table/model
+     * (treating secondary related entity words like "التجار" in "منتجات التجار" as relation filters
+     * rather than ambiguous competing models), and maps remaining terms into scopes and filters.
      *
      * @param array<string, array<string, mixed>> $tablesConfig
      * @return array{
@@ -37,14 +38,16 @@ final class QueryResolverEngine
         $lowerQ = mb_strtolower($question, 'UTF-8');
 
         $tokens = $this->extractKeywords($normQ, $lowerQ);
-        $matchedTables = $this->matchTables($normQ, $lowerQ, $tokens, $tablesConfig);
+        $scoredTables = $this->scoreTables($normQ, $lowerQ, $tokens, $tablesConfig);
         $period = $this->detectPeriod($normQ, $lowerQ);
 
-        $primaryTable = $matchedTables[0] ?? (string) (array_key_first($tablesConfig) ?? '');
+        $primaryTable = $this->pickPrimaryTable($normQ, $lowerQ, $scoredTables, $tablesConfig);
+        $matchedTables = $primaryTable !== '' ? [$primaryTable] : [];
+
         $tableCfg = $primaryTable !== '' ? ($tablesConfig[$primaryTable] ?? []) : [];
 
         $scopes = $this->resolveScopes($normQ, $lowerQ, $tokens, $tableCfg);
-        $filters = $this->resolveFilters($normQ, $lowerQ, $tokens, $tableCfg, $scopes);
+        $filters = $this->resolveFilters($normQ, $lowerQ, $tokens, $tableCfg, $scopes, $scoredTables, $primaryTable);
 
         return [
             'matched_tables' => $matchedTables,
@@ -112,6 +115,14 @@ final class QueryResolverEngine
                 continue;
             }
 
+            if (str_starts_with((string) $filterKey, '__relation_has:')) {
+                $relationName = substr((string) $filterKey, strlen('__relation_has:'));
+                if ($relationName !== '' && $this->modelHasRelation($modelClass, $relationName)) {
+                    $query->has($relationName);
+                }
+                continue;
+            }
+
             if (isset($relationsConfig[$filterKey]) && is_array($relationsConfig[$filterKey])) {
                 $rel = $relationsConfig[$filterKey];
                 $relationName = (string) ($rel['relation'] ?? '');
@@ -143,15 +154,14 @@ final class QueryResolverEngine
     }
 
     /**
-     * Breaks text into meaningful search keywords, stripping common Arabic/English question stop words.
-     *
      * @return array<int, string>
      */
     private function extractKeywords(string $normQ, string $lowerQ): array
     {
         $stopWords = [
-            'كم', 'كام', 'عدد', 'ما', 'هو', 'هي', 'ماهو', 'ماهي', 'في', 'من', 'على', 'عن', 'الى', 'إلى',
-            'عندي', 'عنا', 'لدينا', 'اللي', 'التي', 'الذي', 'ده', 'دي', 'دا', 'هذا', 'هذه', 'تلك',
+            'كم', 'كام', 'عدد', 'اعرف', 'عايز', 'عايزة', 'عاوز', 'عاوزة', 'ما', 'هو', 'هي',
+            'في', 'من', 'على', 'عن', 'الى', 'إلى', 'عندي', 'عنا', 'لدينا', 'اللي', 'التي', 'الذي',
+            'ده', 'دي', 'دا', 'هذا', 'هذه', 'تلك', 'بتاع', 'بتاعة', 'بتاعت', 'خاص', 'خاصة',
             'how', 'many', 'much', 'count', 'of', 'the', 'a', 'an', 'in', 'on', 'for', 'at', 'to', 'is', 'are', 'my',
         ];
 
@@ -176,15 +186,21 @@ final class QueryResolverEngine
     /**
      * @param array<string, array<string, mixed>> $tablesConfig
      * @param array<int, string> $tokens
-     * @return array<int, string>
+     * @return array<string, int>
      */
-    private function matchTables(string $normQ, string $lowerQ, array $tokens, array $tablesConfig): array
+    private function scoreTables(string $normQ, string $lowerQ, array $tokens, array $tablesConfig): array
     {
         $scored = [];
 
         foreach ($tablesConfig as $tbl => $cfg) {
             $candidates = array_merge(
-                [(string) $tbl, str_replace('_', ' ', (string) $tbl), Str::singular((string) $tbl)],
+                [
+                    (string) $tbl,
+                    str_replace('_', ' ', (string) $tbl),
+                    Str::singular((string) $tbl),
+                    (string) ($cfg['label_ar'] ?? ''),
+                    (string) ($cfg['label_en'] ?? ''),
+                ],
                 (array) ($cfg['keywords'] ?? [])
             );
 
@@ -212,7 +228,65 @@ final class QueryResolverEngine
 
         arsort($scored);
 
-        return array_keys($scored);
+        return $scored;
+    }
+
+    /**
+     * Picks the primary counted table from scored matches.
+     * When multiple tables appear (e.g. "منتجات التجار" -> products + dealers),
+     * the first mentioned counted entity in the question (or highest-scoring primary entity) wins.
+     *
+     * @param array<string, int> $scoredTables
+     * @param array<string, array<string, mixed>> $tablesConfig
+     */
+    private function pickPrimaryTable(string $normQ, string $lowerQ, array $scoredTables, array $tablesConfig): string
+    {
+        if ($scoredTables === []) {
+            return (string) (array_key_first($tablesConfig) ?? '');
+        }
+
+        $earliestPos = [];
+        foreach ($scoredTables as $tbl => $score) {
+            $cfg = $tablesConfig[$tbl] ?? [];
+            $candidates = array_merge(
+                [(string) $tbl, str_replace('_', ' ', (string) $tbl), (string) ($cfg['label_ar'] ?? '')],
+                (array) ($cfg['keywords'] ?? [])
+            );
+
+            $minPos = null;
+            foreach ($candidates as $kw) {
+                $kwStr = trim((string) $kw);
+                if ($kwStr === '') {
+                    continue;
+                }
+                $normKw = $this->normalizer->normalize($kwStr)->normalized;
+                if ($normKw !== '') {
+                    $pos = mb_strpos($normQ, $normKw, 0, 'UTF-8');
+                    if ($pos !== false && ($minPos === null || $pos < $minPos)) {
+                        $minPos = $pos;
+                    }
+                }
+                $lowerKw = mb_strtolower($kwStr, 'UTF-8');
+                $posEn = mb_strpos($lowerQ, $lowerKw, 0, 'UTF-8');
+                if ($posEn !== false && ($minPos === null || $posEn < $minPos)) {
+                    $minPos = $posEn;
+                }
+            }
+
+            if ($minPos !== null) {
+                $earliestPos[$tbl] = $minPos;
+            }
+        }
+
+        if ($earliestPos !== []) {
+            asort($earliestPos);
+            $firstTable = (string) array_key_first($earliestPos);
+            if ($firstTable !== '') {
+                return $firstTable;
+            }
+        }
+
+        return (string) array_key_first($scoredTables);
     }
 
     /**
@@ -288,12 +362,13 @@ final class QueryResolverEngine
     }
 
     /**
-     * Maps remaining question words (like "used", "new", "published", "مستعمل", "جديد", "منشور")
-     * onto actual database columns when a matching scope does not already handle the concept.
+     * Maps secondary related tables (like "التجار" in "عدد منتجات التجار") to relations on the primary model,
+     * and maps remaining attribute words (used/new/published/etc.) to columns.
      *
      * @param array<string, mixed> $tableCfg
      * @param array<int, string> $tokens
      * @param array<int, string> $alreadyMatchedScopes
+     * @param array<string, int> $scoredTables
      * @return array<string, mixed>
      */
     private function resolveFilters(
@@ -302,17 +377,30 @@ final class QueryResolverEngine
         array $tokens,
         array $tableCfg,
         array $alreadyMatchedScopes,
+        array $scoredTables = [],
+        string $primaryTable = '',
     ): array {
         $modelClass = (string) ($tableCfg['model'] ?? '');
-        $columns = $this->resolveTableColumns($modelClass, $tableCfg);
-        if ($columns === []) {
-            return [];
+        $filters = [];
+
+        // Secondary tables mentioned in the same question -> apply `whereHas(<relation>)` if relation exists on primary model
+        foreach (array_keys($scoredTables) as $otherTable) {
+            if ($otherTable === $primaryTable) {
+                continue;
+            }
+            $relName = $this->findRelationForTable($modelClass, $otherTable);
+            if ($relName !== null) {
+                $filters['__relation_has:' . $relName] = true;
+            }
         }
 
-        $filters = [];
+        $columns = $this->resolveTableColumns($modelClass, $tableCfg);
+        if ($columns === []) {
+            return $filters;
+        }
+
         $hasScope = static fn (string $needle): bool => in_array($needle, $alreadyMatchedScopes, true);
 
-        // 1. Condition / State: used vs new
         $conditionCol = $this->pickColumn($columns, ['condition', 'product_condition', 'item_condition', 'type', 'state']);
         if ($conditionCol !== null && !$hasScope('used') && !$hasScope('new')) {
             if ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['used', 'مستعمل', 'مستعملة', 'مستعمله', 'مستخدم'])) {
@@ -322,12 +410,11 @@ final class QueryResolverEngine
             }
         }
 
-        // 2. Published / Active / Draft status
         $statusCol = $this->pickColumn($columns, ['status', 'publish_status', 'state']);
         $isPublishedCol = $this->pickColumn($columns, ['is_published', 'published', 'is_active', 'active']);
 
         if (!$hasScope('published') && !$hasScope('active')) {
-            if ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['published', 'publish', 'منشور', 'منشورة', 'منشوره', 'منشوره', 'مفعل', 'نشط'])) {
+            if ($this->hasAnyKeyword($normQ, $lowerQ, $tokens, ['published', 'publish', 'منشور', 'منشورة', 'منشوره', 'مفعل', 'نشط'])) {
                 if ($isPublishedCol !== null) {
                     $filters[$isPublishedCol] = 1;
                 } elseif ($statusCol !== null) {
@@ -343,6 +430,36 @@ final class QueryResolverEngine
         }
 
         return $filters;
+    }
+
+    private function findRelationForTable(string $modelClass, string $relatedTable): ?string
+    {
+        if ($modelClass === '' || !class_exists($modelClass) || !is_subclass_of($modelClass, Model::class)) {
+            return null;
+        }
+
+        $candidates = array_values(array_unique([
+            Str::singular($relatedTable),
+            Str::camel(Str::singular($relatedTable)),
+            $relatedTable,
+            Str::camel($relatedTable),
+        ]));
+
+        foreach ($candidates as $rel) {
+            if ($rel !== '' && method_exists($modelClass, $rel)) {
+                return $rel;
+            }
+        }
+
+        return null;
+    }
+
+    private function modelHasRelation(string $modelClass, string $relationName): bool
+    {
+        return $modelClass !== ''
+            && class_exists($modelClass)
+            && is_subclass_of($modelClass, Model::class)
+            && method_exists($modelClass, $relationName);
     }
 
     /**
@@ -382,7 +499,7 @@ final class QueryResolverEngine
     private function defaultAttributeSynonyms(string $name): array
     {
         return match (strtolower($name)) {
-            'published', 'publish' => ['published', 'publish', 'منشور', 'منشورة', 'منشوره', 'منشوره'],
+            'published', 'publish' => ['published', 'publish', 'منشور', 'منشورة', 'منشوره'],
             'active' => ['active', 'نشط', 'مفعل', 'فعال'],
             'used' => ['used', 'مستعمل', 'مستعملة', 'مستعمله'],
             'new' => ['new', 'جديد', 'جديدة', 'جديده'],
