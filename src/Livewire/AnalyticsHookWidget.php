@@ -185,7 +185,7 @@ final class AnalyticsHookWidget extends Component
             $result = $snapshotService->ask(
                 question: $question,
                 tableName: $targetTable,
-                requestedPeriod: $detectedPeriod ?? 'last_30_days',
+                requestedPeriod: $detectedPeriod ?? 'all',
                 scopes: $detectedScopes,
                 filters: $resolvedFilters,
             );
@@ -223,11 +223,12 @@ final class AnalyticsHookWidget extends Component
             $valStr = $fmt($c30);
             $text = $isArabic ? "آخر 30 يوم: {$valStr}" : "Last 30 days: {$valStr}";
         } else {
-            $val = (float) ($result['value'] ?? $c30);
+            $cAll = (float) ($result['counts']['all'] ?? $result['value'] ?? 0);
+            $val = (float) ($result['value'] ?? $cAll);
             $valStr = $fmt($val);
             $isSingle = ($val === 1.0);
             $text = $isArabic
-                ? ($isSingle ? "{$valStr} {$entitySingularAr}" : "{$valStr} {$entityPluralAr}")
+                ? "{$valStr} {$entitySingularAr}"
                 : ($isSingle ? "{$valStr} {$entitySingularEn}" : "{$valStr} {$entityPluralEn}");
         }
 

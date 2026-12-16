@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 
 final class QuestionSnapshotService
@@ -58,7 +59,7 @@ final class QuestionSnapshotService
                 return $this->formatResponse($cached, $requestedPeriod, true);
             }
 
-            $existing = DB::table('analytics_question_snapshots')
+            $existing = DB::table($snapshotTable)
                 ->where('question_hash', $questionHash)
                 ->first();
 
@@ -97,6 +98,8 @@ final class QuestionSnapshotService
         $baseQuery = $modelClass::query();
         (app(QueryResolverEngine::class))->applyToBuilder($baseQuery, $tableCfg, $scopes, $filters);
 
+        $countAll = (float) (clone $baseQuery)->count();
+
         $countToday = (float) (clone $baseQuery)
             ->whereBetween($dateColumn, [$todayStart->utc(), $todayEnd->utc()])
             ->count();
@@ -110,28 +113,36 @@ final class QuestionSnapshotService
             ->count();
 
         $nowUtc = now();
-        $payloadJson = json_encode($extraPayload, JSON_UNESCAPED_UNICODE);
+        $mergedPayload = array_merge($extraPayload, ['count_all' => $countAll]);
+        $payloadJson = json_encode($mergedPayload, JSON_UNESCAPED_UNICODE);
 
-        DB::table('analytics_question_snapshots')->updateOrInsert(
+        $snapshotTable = (string) config('analytics-assistant.snapshot_table', 'analytics_question_snapshots');
+        $upsertValues = [
+            'normalized_question' => $normalized,
+            'table_name' => $tableName,
+            'metric_key' => $metricKey,
+            'source' => 'database',
+            'scopes' => json_encode(array_values($scopes), JSON_UNESCAPED_UNICODE),
+            'filters' => json_encode($filters, JSON_UNESCAPED_UNICODE),
+            'count_today' => $countToday,
+            'count_7_days' => $count7Days,
+            'count_30_days' => $count30Days,
+            'payload' => $payloadJson,
+            'synced_at' => $nowUtc,
+            'updated_at' => $nowUtc,
+            'created_at' => $nowUtc,
+        ];
+
+        if (Schema::hasColumn($snapshotTable, 'count_all')) {
+            $upsertValues['count_all'] = $countAll;
+        }
+
+        DB::table($snapshotTable)->updateOrInsert(
             ['question_hash' => $questionHash],
-            [
-                'normalized_question' => $normalized,
-                'table_name' => $tableName,
-                'metric_key' => $metricKey,
-                'source' => 'database',
-                'scopes' => json_encode(array_values($scopes), JSON_UNESCAPED_UNICODE),
-                'filters' => json_encode($filters, JSON_UNESCAPED_UNICODE),
-                'count_today' => $countToday,
-                'count_7_days' => $count7Days,
-                'count_30_days' => $count30Days,
-                'payload' => $payloadJson,
-                'synced_at' => $nowUtc,
-                'updated_at' => $nowUtc,
-                'created_at' => $nowUtc,
-            ]
+            $upsertValues
         );
 
-        $saved = (array) DB::table('analytics_question_snapshots')
+        $saved = (array) DB::table($snapshotTable)
             ->where('question_hash', $questionHash)
             ->first();
 
@@ -146,10 +157,23 @@ final class QuestionSnapshotService
      */
     private function formatResponse(array $record, string $requestedPeriod, bool $fromCache): array
     {
+        $decodedPayload = [];
+        if (isset($record['payload']) && is_string($record['payload']) && $record['payload'] !== '') {
+            $tmp = json_decode($record['payload'], true);
+            if (is_array($tmp)) {
+                $decodedPayload = $tmp;
+            }
+        } elseif (isset($record['payload']) && is_array($record['payload'])) {
+            $decodedPayload = $record['payload'];
+        }
+
+        $countAll = (float) ($record['count_all'] ?? $decodedPayload['count_all'] ?? $record['count_30_days'] ?? 0);
+
         $selectedValue = match ($requestedPeriod) {
             'today' => (float) ($record['count_today'] ?? 0),
             'last_7_days' => (float) ($record['count_7_days'] ?? 0),
-            default => (float) ($record['count_30_days'] ?? 0),
+            'last_30_days' => (float) ($record['count_30_days'] ?? 0),
+            default => $countAll,
         };
 
         return [
@@ -159,6 +183,7 @@ final class QuestionSnapshotService
             'period' => $requestedPeriod,
             'value' => $selectedValue,
             'counts' => [
+                'all' => $countAll,
                 'today' => (float) ($record['count_today'] ?? 0),
                 '7_days' => (float) ($record['count_7_days'] ?? 0),
                 '30_days' => (float) ($record['count_30_days'] ?? 0),
